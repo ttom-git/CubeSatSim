@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CubeSatSim HIL testing</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<a class="skip" href="#view">Vai al contenuto</a>
+<header>
+  <div class="id">
+    <h1>CubeSatSim HIL testing</h1>
+    <p id="srcline">caricamento…</p>
+  </div>
+  <div id="badge" class="badge" role="status"></div>
+  <div class="tools">
+    <label id="fixwrap">Fixture <select id="fixture"></select></label>
+    <label>Vicino a zero se |valore| ≤ <input id="near" type="number" min="0" step="any" value="0.01" inputmode="decimal"></label>
+    <button id="reload" type="button">Ricarica</button>
+  </div>
+</header>
+<nav id="tabs" role="tablist" aria-label="Sezioni"></nav>
+<main id="view" tabindex="-1"></main>
+<footer>Sola lettura. Colore rosso/arancione = solo evidenziazione di zero e valori vicini a zero, non uno stato di errore.</footer>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
