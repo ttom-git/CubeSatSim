@@ -16,9 +16,8 @@ python3 hil/probe.py --host cubesatsim.local --user pi
 python3 hil/probe.py --host cubesatsim.local --user pi --json   #for machine-readable output
 ```
 
-The probe checks the `cubesatsim` and `transmit` services, current mode,
-simulation flags, I2C device nodes, and payload UART availability. It does not
-restart services, change configuration, access GPIO, or transmit RF.
+The probe checks the `cubesatsim` and `transmit` services, current mode, simulation flags, 
+I2C device nodes and payload UART availability.
 
 
 
@@ -33,13 +32,10 @@ python3 hil/inventory.py --host cubesatsim.local --user pi
 python3 hil/inventory.py --host cubesatsim.local --user pi --json   #for machine-readable output
 ```
 
-read-only and discovery-style without assuming Bus 1/3, a fixed list of INA219 channels, or a 
-particula payload. The report always includes raw command output so an unknown component
-can be investigated without changing the discovery engine.
+read-only and discovery-style without any assumption on buses, channels, or a particula payload. The report always includes raw command output aswell
 
 
 CubeSatSim-specific checks are optional adapters (run with the tag `--adapters`):
 
-The adapters run `config -v` and `config -p` only when requested. A missing
-adapter dependency or optional component is reported as unavailable and does
-not invalidate tbe generic discovery
+The adapters run `config -v` and `config -p` only when requested. A missing adapter dependency or optional component is reported as unavailable and does not invalidate the generic discovery. 
+The power adapter also takes a one-shot snapshot from `ina219.py`, exposing readings by bus/address with the original three-decimal text values alongside numeric values.
