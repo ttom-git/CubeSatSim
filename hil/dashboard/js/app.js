@@ -62,6 +62,7 @@ V.overview = s => {
 V.power = s => {
   const p = s.adapters?.power;
   if (!p) return `<h2>INA / Power</h2><p>${absent('adapter power non presente nello snapshot')}</p>`;
+  if (p.status === 'not_collected') return `<h2>INA / Power</h2><p class="note">Non acquisita in SSH ONLY. Seleziona RF ONLY per vedere i valori effettivamente trasmessi; saranno mostrati solo i campi presenti nel formato radio attivo.</p>`;
   const cv = isObj(p.readings) ? Object.entries(p.readings) : [];
   const rs = p.raw_snapshot, rr = Array.isArray(rs?.readings) ? rs.readings : [];
   const runtimeSnapshot = rs?.adapter === 'cubesatsim.runtime-power';
@@ -117,14 +118,42 @@ V.diag = s => {
 
 V.json = s => `<h2>Raw JSON</h2><p class="note">Snapshot completo, inclusi i campi sconosciuti.</p><p><button id="copy" type="button">Copia</button> <button id="dl" type="button">Scarica .json</button> <span id="copied" role="status"></span></p><pre>${esc(JSON.stringify(s, null, 2))}</pre>`;
 
-V.rf = state => {
-  const rows = [...state.rfEvents].reverse().map(packet =>
-    `<tr><td class="mono">${esc(packet.received_at)}</td><td>${show(packet.destination)}</td><td>${show(packet.source)}</td><td>${status(packet.decode_status)}</td><td>${show(packet.information_text)}</td><td><details><summary>AX.25 raw</summary><code>${esc(packet.frame_hex)}</code><br>Information hex: <code>${esc(packet.information_hex)}</code></details></td></tr>`
+const rfTelemetry = telemetry => {
+  if (!telemetry || telemetry.status === 'not_found') return absent('nessun marker BAT CubeSatSim riconosciuto');
+  if (telemetry.status !== 'decoded') return status('marker BAT presente, valori batteria non validi');
+  const tokens = telemetry.payload_tokens ?? [];
+  const flags = Array.isArray(telemetry.flags) && telemetry.flags.length
+    ? telemetry.flags.map(esc).join(', ')
+    : absent('nessun flag rilevato');
+  return `<details><summary>${esc(telemetry.battery_voltage_raw)} V / ${esc(telemetry.battery_current_raw)} mA</summary>` +
+    `${kv([['Flag', flags], ['Payload sensori', `${tokens.length} token, non interpretati`]])}` +
+    `<h4>Token payload (ordine ricevuto)</h4>${pre(tokens.map((token, index) => `${index}: ${token}`).join('\n'))}</details>`;
+};
+
+const foxdbFields = packet => {
+  const rows = (packet.fields ?? []).map(field =>
+    `<tr><td>${show(field.index)}</td><th scope="row">${esc(field.field ?? '')}${field.short_name ? ` <small>(${esc(field.short_name)})</small>` : ''}</th><td class="mono">${show(field.raw_value)}</td></tr>`
   );
-  return `<h2>RF ONLY — Direwolf / AFSK</h2>
-    <p>Stato ricevitore: ${status(state.rfStatus.status)}${state.rfStatus.error ? `<br>Dettaglio: ${show(state.rfStatus.error)}` : ''}</p>
-    <p>${state.rfEvents.length} frame ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell’esito radio.</p>` +
-    table('Frame AX.25 ricevuti', ['Ora', 'Destinazione', 'Sorgente', 'Decodifica header', 'Informazione', 'Frame grezzo'], rows);
+  return `<details><summary>${esc(packet.value_format ?? 'raw_unconverted')} — ${rows.length} fields</summary>` +
+    table('FOXDB decoded values (raw strings; no engineering conversion applied)', ['Index', 'FoxTelem profile field', 'Raw value'], rows) +
+    `<p>Profile layout: ${show(packet.layout_profile)}</p></details>`;
+};
+
+V.rf = state => {
+  const foxdb = state.rfStatus.receiver === 'FoxTelem FOXDB';
+  const rfError = state.rfStatus.error ??
+    (state.rfStatus.row_errors ? state.rfStatus.row_errors.join('; ') : null);
+  const rows = [...state.rfEvents].reverse().map(packet => foxdb
+    ? `<tr><td>${show(packet.report_date)}</td><td>${show(packet.fox_id)}</td><td>${show(packet.reset_count)}</td><td>${show(packet.uptime)}</td><td>${show(packet.telemetry_type)}</td><td>${show(packet.mode)}</td><td>${foxdbFields(packet)}</td></tr>`
+    : `<tr><td class="mono">${esc(packet.received_at)}</td><td>${show(packet.destination)}</td><td>${show(packet.source)}</td><td>${status(packet.decode_status)}</td><td>${rfTelemetry(packet.telemetry)}</td><td>${show(packet.information_text)}</td><td><details><summary>AX.25 raw</summary><code>${esc(packet.frame_hex)}</code><br>Information hex: <code>${esc(packet.information_hex)}</code></details></td></tr>`
+  );
+  return `<h2>RF ONLY — ${foxdb ? 'FoxTelem FOXDB' : 'Direwolf / AFSK'}</h2>
+    <p>Stato ricevitore: ${status(state.rfStatus.status)}${rfError ? `<br>Dettaglio: ${show(rfError)}` : ''}</p>
+    <p>${state.rfEvents.length} record ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell’esito radio.</p>` +
+    (foxdb
+      ? `<p class="note">Sorgente locale in sola lettura. I valori sono stringhe raw salvate da FoxTelem: il profilo identifica i campi per posizione, ma qui non vengono applicate conversioni.</p>` +
+        table('Record FoxTelem FOXDB', ['Data report', 'Fox ID', 'Reset', 'Uptime', 'Tipo', 'Mode', 'Campi'], rows)
+      : table('Frame AX.25 ricevuti', ['Ora', 'Destinazione', 'Sorgente', 'Decodifica header', 'Telemetria CubeSatSim', 'Informazione', 'Frame grezzo'], rows));
 };
 
 // ---------- shell
@@ -133,7 +162,7 @@ function render() {
   $('badge').className = 'badge' + (source.kind === 'fixture' ? '' : ' live');
   $('badge').textContent = badge;
   $('srcline').textContent = source.kind === 'rf'
-    ? 'sorgente: stream KISS TCP di Direwolf'
+    ? `sorgente: ${S.rfStatus.receiver ?? 'stream RF'}`
     : source.kind === 'ssh'
       ? 'sorgente: snapshot remoto via SSH'
       : `sorgente: fixtures/${S.fixture}.json`;
@@ -165,7 +194,7 @@ async function load() {
       S.snap = {
         schema: 'cubesatsim.hil.rf.v1',
         transport: 'rf',
-        receiver: 'Direwolf KISS',
+        receiver: S.rfStatus.receiver ?? 'RF',
         status: S.rfStatus,
         events: S.rfEvents,
       };

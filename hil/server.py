@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the HIL dashboard from the PC with SSH and Direwolf RF sources."""
+"""Serve HIL from the PC with SSH, Direwolf KISS, or FoxTelem FOXDB sources."""
 
 from __future__ import annotations
 
@@ -20,16 +20,16 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 
 try:
+    from .foxdb import FoxDBReader
     from .inventory import (
-        INA219_CHANNELS,
         parse_i2c_clients,
         parse_i2c_devices,
         parse_serial_devices,
     )
     from .probe import CommandResult, run_remote_batch
 except ImportError:
+    from foxdb import FoxDBReader
     from inventory import (
-        INA219_CHANNELS,
         parse_i2c_clients,
         parse_i2c_devices,
         parse_serial_devices,
@@ -37,14 +37,12 @@ except ImportError:
     from probe import CommandResult, run_remote_batch
 
 
-RUNTIME_SCHEMA = "cubesatsim.hil.runtime-power.v1"
-MAX_SNAPSHOT_BYTES = 16_384
 STALE_AFTER_SECONDS = 60
 MAX_KISS_FRAME_BYTES = 4_096
 DEFAULT_DASHBOARD = Path(__file__).resolve().parent / "dashboard"
-DEFAULT_RUNTIME_SNAPSHOT = "/run/cubesatsim-hil.snapshot.json"
 DEFAULT_TELEMETRY_LOG = "/home/pi/CubeSatSim/telem.txt"
 DEFAULT_KISS_PORT = 8203
+DEFAULT_FOXDB_DIR = Path.home() / "FoxTelem" / "FOXDB"
 I2C_CLIENT_RE = re.compile(r"(\d+)-([0-9a-fA-F]{4})")
 
 
@@ -52,133 +50,14 @@ def iso_timestamp(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
-def unavailable_power(reason: str, raw_error: str = "") -> dict[str, Any]:
+def power_not_collected() -> dict[str, Any]:
     return {
-        "adapter": "cubesatsim.runtime-power",
-        "status": "unavailable",
-        "reason": reason,
-        "readings": {},
-        "raw_output": "",
-        "raw_error": raw_error,
-        "raw_snapshot": {
-            "adapter": "cubesatsim.runtime-power",
-            "status": "unavailable",
-            "reason": reason,
-            "readings": [],
-            "raw_output": "",
-            "raw_error": raw_error,
-        },
-    }
-
-
-def parse_runtime_power(raw: str, now: Optional[float] = None) -> dict[str, Any]:
-    if len(raw.encode("utf-8")) > MAX_SNAPSHOT_BYTES:
-        return unavailable_power("snapshot_too_large")
-    try:
-        snapshot = json.loads(raw)
-    except json.JSONDecodeError as error:
-        return unavailable_power("invalid_snapshot", str(error))
-    if not isinstance(snapshot, dict) or snapshot.get("schema") != RUNTIME_SCHEMA:
-        return unavailable_power("unsupported_snapshot")
-
-    captured_epoch = snapshot.get("captured_at_epoch")
-    if (
-        isinstance(captured_epoch, bool)
-        or not isinstance(captured_epoch, (int, float))
-        or not math.isfinite(captured_epoch)
-    ):
-        return unavailable_power("missing_timestamp")
-    current_time = time.time() if now is None else now
-    age = max(0.0, current_time - captured_epoch)
-    snapshot_source = snapshot.get("source")
-    if snapshot_source not in ("hardware", "simulated"):
-        snapshot_source = None
-
-    samples = snapshot.get("readings")
-    by_index = {}
-    if isinstance(samples, list):
-        for sample in samples:
-            if not isinstance(sample, dict):
-                continue
-            index = sample.get("sample_index")
-            if isinstance(index, int) and not isinstance(index, bool):
-                by_index[index] = sample
-
-    readings = []
-    for channel in INA219_CHANNELS:
-        sample = by_index.get(channel.sample_index)
-        if sample is None:
-            continue
-        voltage = sample.get("bus_voltage_v")
-        current = sample.get("current_ma")
-        if voltage is not None and (
-            isinstance(voltage, bool)
-            or not isinstance(voltage, (int, float))
-            or not math.isfinite(voltage)
-        ):
-            voltage = None
-        if current is not None and (
-            isinstance(current, bool)
-            or not isinstance(current, (int, float))
-            or not math.isfinite(current)
-        ):
-            current = None
-
-        def raw_number(value: Any) -> Optional[str]:
-            return f"{value:.3f}" if value is not None else None
-
-        readings.append(
-            {
-                "reader": "CubeSatSim runtime",
-                "channel": channel.label,
-                "role": channel.role,
-                "bus": channel.bus,
-                "address": f"0x{channel.address:02x}",
-                "bus_voltage_v": voltage,
-                "current_ma": current,
-                "raw": {
-                    "bus_voltage_v": raw_number(voltage),
-                    "current_ma": raw_number(current),
-                },
-                "i2c_address_responded": None,
-            }
-        )
-
-    complete = len(readings) == len(INA219_CHANNELS) and all(
-        reading["bus_voltage_v"] is not None
-        and reading["current_ma"] is not None
-        for reading in readings
-    )
-    status = (
-        "unavailable"
-        if not readings
-        else "stale"
-        if age > STALE_AFTER_SECONDS
-        else "partial"
-        if not complete
-        else "ok"
-    )
-    captured_at = iso_timestamp(captured_epoch)
-    raw_snapshot = {
-        "adapter": "cubesatsim.runtime-power",
-        "status": status,
-        "reason": "stale_snapshot" if status == "stale" else None,
-        "captured_at": captured_at,
-        "age_seconds": round(age, 1),
-        "source": snapshot_source,
-        "failure_mode": snapshot.get("failure_mode"),
-        "readings": readings,
-        "raw_output": json.dumps(snapshot, indent=2),
-        "raw_error": "",
-    }
-    return {
-        "adapter": "cubesatsim.runtime-power",
-        "status": status,
-        "reason": raw_snapshot["reason"],
+        "adapter": "cubesatsim.rf-telemetry",
+        "status": "not_collected",
+        "reason": "select_rf_mode_for_transmitted_telemetry",
         "readings": {},
         "raw_output": "",
         "raw_error": "",
-        "raw_snapshot": raw_snapshot,
     }
 
 
@@ -209,10 +88,7 @@ def parse_payload_log(
     }
 
 
-def remote_commands(
-    runtime_snapshot: str, telemetry_log: str
-) -> dict[str, str]:
-    snapshot_path = shlex.quote(runtime_snapshot)
+def remote_commands(telemetry_log: str) -> dict[str, str]:
     telemetry_path = shlex.quote(telemetry_log)
     return {
         "identity": "hostname",
@@ -237,7 +113,6 @@ def remote_commands(
             "command -v i2cdetect >/dev/null 2>&1 "
             "|| test -x /usr/sbin/i2cdetect"
         ),
-        "runtime_snapshot": f"cat {snapshot_path}",
         "payload_log": f"tail -n 1 {telemetry_path}",
         "payload_log_mtime": f"stat -c %Y {telemetry_path}",
     }
@@ -256,12 +131,11 @@ def build_ssh_report(
     host: str,
     user: str,
     timeout: float,
-    runtime_snapshot: str = DEFAULT_RUNTIME_SNAPSHOT,
     telemetry_log: str = DEFAULT_TELEMETRY_LOG,
     now: Optional[float] = None,
 ) -> dict[str, Any]:
     target = f"{user}@{host}"
-    commands = remote_commands(runtime_snapshot, telemetry_log)
+    commands = remote_commands(telemetry_log)
     ssh_options = [
         "-o",
         "BatchMode=yes",
@@ -302,16 +176,7 @@ def build_ssh_report(
         and len(results) == len(commands)
         and all(result.returncode != 255 for result in results.values())
     )
-    if ssh_ok:
-        snapshot_result = results["runtime_snapshot"]
-        if snapshot_result.returncode != 0 and not snapshot_result.stdout:
-            power = unavailable_power(
-                "snapshot_unavailable", snapshot_result.stderr
-            )
-        else:
-            power = parse_runtime_power(snapshot_result.stdout, now)
-    else:
-        power = unavailable_power("ssh_failed", ssh_stderr)
+    power = power_not_collected()
 
     modified_epoch = None
     mtime_result = results["payload_log_mtime"]
@@ -416,6 +281,51 @@ def _safe_info_text(data: bytes) -> str:
     )
 
 
+def parse_cubesatsim_aprs_telemetry(information: str) -> dict[str, Any]:
+    tokens = information.split()
+    try:
+        battery_index = tokens.index("BAT")
+    except ValueError:
+        return {"status": "not_found"}
+
+    if battery_index + 2 >= len(tokens):
+        return {"status": "invalid_battery_values"}
+
+    voltage_raw, current_raw = tokens[battery_index + 1 : battery_index + 3]
+    try:
+        voltage_v = float(voltage_raw)
+        current_ma = float(current_raw)
+    except ValueError:
+        return {
+            "status": "invalid_battery_values",
+            "battery_voltage_raw": voltage_raw,
+            "battery_current_raw": current_raw,
+        }
+    if not math.isfinite(voltage_v) or not math.isfinite(current_ma):
+        return {
+            "status": "invalid_battery_values",
+            "battery_voltage_raw": voltage_raw,
+            "battery_current_raw": current_raw,
+        }
+
+    cursor = battery_index + 3
+    flags = []
+    while cursor < len(tokens) and tokens[cursor] in ("C", "S"):
+        flags.append(tokens[cursor])
+        cursor += 1
+    payload_tokens = tokens[cursor:]
+    return {
+        "status": "decoded",
+        "battery_voltage_v": voltage_v,
+        "battery_voltage_raw": voltage_raw,
+        "battery_current_ma": current_ma,
+        "battery_current_raw": current_raw,
+        "flags": flags,
+        "payload_raw": " ".join(payload_tokens),
+        "payload_tokens": payload_tokens,
+    }
+
+
 def decode_ax25_frame(frame: bytes) -> dict[str, Any]:
     result: dict[str, Any] = {
         "decode_status": "unparsed_ax25",
@@ -427,6 +337,7 @@ def decode_ax25_frame(frame: bytes) -> dict[str, Any]:
         "pid": None,
         "information_text": "",
         "information_hex": "",
+        "telemetry": None,
     }
     offset = 0
     addresses = []
@@ -442,7 +353,8 @@ def decode_ax25_frame(frame: bytes) -> dict[str, Any]:
         result["decode_status"] = "invalid_ax25_header"
         return result
 
-    information = frame[offset + 2 :]
+    information_bytes = frame[offset + 2 :]
+    information_text = _safe_info_text(information_bytes)
     result.update(
         {
             "decode_status": "decoded",
@@ -451,8 +363,9 @@ def decode_ax25_frame(frame: bytes) -> dict[str, Any]:
             "digipeaters": addresses[2:],
             "control": f"0x{frame[offset]:02x}",
             "pid": f"0x{frame[offset + 1]:02x}",
-            "information_text": _safe_info_text(information),
-            "information_hex": information.hex(),
+            "information_text": information_text,
+            "information_hex": information_bytes.hex(),
+            "telemetry": parse_cubesatsim_aprs_telemetry(information_text),
         }
     )
     return result
@@ -480,10 +393,11 @@ def make_handler(
     ssh_host: str,
     ssh_user: str,
     ssh_timeout: float,
-    runtime_snapshot: str,
     telemetry_log: str,
     kiss_host: str,
     kiss_port: int,
+    rf_source: str = "kiss",
+    foxdb_dir: Path = DEFAULT_FOXDB_DIR,
 ):
     root = dashboard_dir.resolve()
 
@@ -519,7 +433,6 @@ def make_handler(
                     ssh_host,
                     ssh_user,
                     ssh_timeout,
-                    runtime_snapshot,
                     telemetry_log,
                 )
                 body = json.dumps(report, indent=2).encode("utf-8")
@@ -573,6 +486,9 @@ def make_handler(
             self.wfile.flush()
 
         def _serve_rf_stream(self) -> None:
+            if rf_source == "foxdb":
+                self._serve_foxdb_stream()
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache, no-transform")
@@ -629,6 +545,59 @@ def make_handler(
                 except OSError:
                     return
 
+        def _serve_foxdb_stream(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "close")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(b"retry: 5000\n\n")
+            self.wfile.flush()
+            reader = FoxDBReader(foxdb_dir)
+            try:
+                self._write_sse(
+                    "status",
+                    {
+                        "status": "connected",
+                        "receiver": "FoxTelem FOXDB",
+                        "directory": str(foxdb_dir),
+                        "read_only": True,
+                    },
+                )
+                while True:
+                    rows = reader.read_new()
+                    if reader.errors:
+                        self._write_sse(
+                            "status",
+                            {
+                                "status": "connected",
+                                "receiver": "FoxTelem FOXDB",
+                                "directory": str(foxdb_dir),
+                                "read_only": True,
+                                "row_errors": reader.errors[:5],
+                                "malformed_row_count": len(reader.errors),
+                            },
+                        )
+                    for row in rows:
+                        self._write_sse("packet", row)
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    time.sleep(1)
+            except (OSError, UnicodeDecodeError) as error:
+                try:
+                    self._write_sse(
+                        "status",
+                        {
+                            "status": "unavailable",
+                            "receiver": "FoxTelem FOXDB",
+                            "directory": str(foxdb_dir),
+                            "error": str(error),
+                        },
+                    )
+                except OSError:
+                    return
+
         def log_message(self, format_string: str, *args: Any) -> None:
             print(
                 f"{self.client_address[0]} - {format_string % args}",
@@ -646,31 +615,41 @@ def main() -> int:
     parser.add_argument("--pi-user", default="pi")
     parser.add_argument("--ssh-timeout", type=float, default=12.0)
     parser.add_argument(
-        "--runtime-snapshot",
-        default=DEFAULT_RUNTIME_SNAPSHOT,
-        help="snapshot path on the Pi",
-    )
-    parser.add_argument(
         "--telemetry-log",
         default=DEFAULT_TELEMETRY_LOG,
         help="runtime telemetry log path on the Pi",
     )
     parser.add_argument("--kiss-host", default="127.0.0.1")
     parser.add_argument("--kiss-port", type=int, default=DEFAULT_KISS_PORT)
+    parser.add_argument(
+        "--rf-source",
+        choices=("kiss", "foxdb"),
+        default="kiss",
+        help="read-only RF telemetry backend",
+    )
+    parser.add_argument(
+        "--foxdb-dir",
+        type=Path,
+        default=DEFAULT_FOXDB_DIR,
+        help=f"FoxTelem FOXDB directory (default: {DEFAULT_FOXDB_DIR})",
+    )
     parser.add_argument("--dashboard-dir", type=Path, default=DEFAULT_DASHBOARD)
     args = parser.parse_args()
 
     if not args.dashboard_dir.is_dir():
         parser.error(f"dashboard directory does not exist: {args.dashboard_dir}")
+    if args.rf_source == "foxdb" and not args.foxdb_dir.is_dir():
+        parser.error(f"FoxTelem FOXDB directory does not exist: {args.foxdb_dir}")
     handler = make_handler(
         args.dashboard_dir,
         args.pi_host,
         args.pi_user,
         args.ssh_timeout,
-        args.runtime_snapshot,
         args.telemetry_log,
         args.kiss_host,
         args.kiss_port,
+        args.rf_source,
+        args.foxdb_dir,
     )
     server = ThreadingHTTPServer((args.bind, args.port), handler)
     print(

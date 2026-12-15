@@ -43,13 +43,21 @@ The power adapter also takes a one-shot snapshot from `ina219.py`, exposing read
 ## Dashboard and source modes (PC)
 
 Run `python3 hil/server.py --pi-host <PI-IP> --pi-user pi` on the control PC.
-The server serves the dashboard and exposes two separate modes:
+The server serves the dashboard and exposes SSH and RF modes:
 
-- `SSH ONLY`: gathers sysfs, services, the runtime INA snapshot, and the last
+- `SSH ONLY`: gathers sysfs, services, and the last
   payload log line over SSH. It does not run `config -v`, `config -p`,
-  `ina219.py`, `i2cdetect`, or read the UART.
+  `ina219.py`, `i2cdetect`, or read the UART. Power telemetry is intentionally
+  not sampled over SSH; use RF ONLY for transmitted telemetry.
 - `RF ONLY`: subscribes to the local Direwolf KISS TCP port and streams decoded
-  AX.25 frames to the page. It does not query the Pi.
+  AX.25 frames to the page. It decodes CubeSatSim's battery values and status
+  flags while preserving the sensor payload as ordered raw tokens. It does not
+  query the Pi.
+- The RF backend defaults to Direwolf KISS. To read decoded FSK/BPSK records
+  already saved by FoxTelem instead, start the server with
+  `--rf-source foxdb --foxdb-dir "$HOME/FoxTelem/FOXDB"`. The server validates
+  that this directory exists; `--foxdb-dir` defaults to
+  `~/FoxTelem/FOXDB`. Select `RF ONLY` in the dashboard as usual.
 
 The HTTP server binds to loopback by default. Open
 `http://127.0.0.1:8081/HIL-testing/` and select the mode in the header. SSH
@@ -57,8 +65,52 @@ collection uses `BatchMode=yes`, so configure and verify non-interactive SSH
 from the PC first. The default Direwolf KISS port is 8203; use `--kiss-port`
 to match the active Direwolf configuration.
 
-Power values come from the CubeSatSim runtime's atomic snapshot at
-`/run/cubesatsim-hil.snapshot.json`; payload frames come from `telem.txt`.
-Deploy and rebuild the C runtime on the Pi, then restart `cubesatsim.service`
-for the power snapshot to be produced. Runtime data older than 60 seconds is
-reported as stale. No active I2C scan is run by the dashboard API.
+The CubeSatSim runtime is not modified by the HIL dashboard. The SSH collector
+observes OS-level inventory and the existing `telem.txt` log; no active I2C
+scan or INA read is run. RF ONLY receives values already transmitted by the
+selected radio mode.
+
+## Telemetry protocol locations
+
+- AFSK APRS/AX.25: `main.c:get_tlm()` builds the position/comment and appends
+  `BAT`, status flags, and payload text. `transmit.py` turns `t.txt` into AFSK
+  audio using `gen_packets`. The current HIL RF adapter consumes Direwolf's
+  KISS/AX.25 stream and parses this text format.
+- FSK/BPSK/PacSat telemetry: `main.c:get_tlm_fox()` packs binary telemetry
+  fields in the format intended for AMSAT FoxTelem; `TelemEncoding.c` contains
+  the related encoding routines. The checked-in spacecraft definitions and
+  `spacecraft/README.md` describe the FoxTelem decoder profile.
+- FUNcube: `main.c:get_tlm_fc()` builds FUNcube-format blocks and calls the
+  codec implemented in `codecAO40.c`.
+
+These are different wire formats, not MAVLink. The FOXDB adapter does not
+demodulate FSK/BPSK; FoxTelem must already be decoding and saving records.
+
+## FoxTelem FOXDB (PC, read-only)
+
+Install FoxTelem on the control PC and add the CubeSatSim-FSK and
+CubeSatSim-BPSK spacecraft definitions as described in `spacecraft/README.md`.
+Configure FoxTelem's data/log directory (File → Settings → Log Files
+Directory); FOXDB files are in the `FOXDB` subdirectory of that directory.
+Pass the path to that `FOXDB` directory itself, for example:
+
+```sh
+python3 hil/server.py --rf-source foxdb \
+  --foxdb-dir "$HOME/FoxTelem/FOXDB"
+```
+
+The default is `~/FoxTelem/FOXDB`; use the explicit option when FoxTelem stores
+data elsewhere. The directory must already exist. Existing saved FOXDB
+segments are sufficient to test this backend; no radio, receiver, or CubeSatSim
+hardware is required. FoxTelem should be left running to append newly decoded
+records when testing a live receive chain. The adapter only reads segmented
+`<base>_<reset>_<uptime>.log` files under FOXDB. It does not read the legacy
+`Fox1rtTelemetry.log`, issue commands to FoxTelem, or perform RF demodulation.
+
+For real-time (`RT`/`realTime`) records with a field count matching the
+checked-in FoxTelem 1.13i CubeSatSim FSK or PSK profile, the adapter uses that
+profile only to label fields by position. Values remain exact raw CSV strings:
+the dashboard explicitly marks them unconverted and does not display raw
+integers as engineering units. Other telemetry types/layouts retain positional
+`field_N` labels. FoxTelem's profile conversion curves are not applied by this
+reader. FUNcube remains unsupported by the RF dashboard.

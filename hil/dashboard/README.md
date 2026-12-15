@@ -25,14 +25,14 @@ in the header. The server binds to loopback by default.
 ## SSH ONLY
 
 The PC queries the Pi over SSH. It reads device nodes, sysfs clients, running
-services, the passive runtime snapshot at
-`/run/cubesatsim-hil.snapshot.json`, and the last line of `telem.txt`. It does
-not invoke `config -v`, `config -p`, `ina219.py`, `i2cdetect`, or read the UART.
-The Pico / UART panel is explicitly a runtime log view, not radio telemetry.
-No active I2C bus scan is performed.
+services, and the last line of the existing `telem.txt` log. It does not invoke
+`config -v`, `config -p`, `ina219.py`, `i2cdetect`, or read the UART. The Pico /
+UART panel is explicitly a runtime log view, not radio telemetry. No active
+I2C bus scan or INA read is performed. CubeSatSim source changes are not
+required.
 
-The CubeSatSim runtime must be rebuilt and restarted on the Pi to publish its
-INA snapshot. Readings older than 60 seconds are shown as stale.
+INA and other telemetry values are intentionally not collected in SSH mode.
+Select RF ONLY to view the fields present in the received transmission.
 
 ## RF ONLY
 
@@ -40,13 +40,48 @@ The PC connects to Direwolf's KISS TCP server (default `127.0.0.1:8203`, set
 `--kiss-host` or `--kiss-port` to match the active Direwolf configuration).
 The stream is read-only: the dashboard sends no KISS commands or transmit
 frames. AX.25 addresses, control/PID bytes, information text, and raw frame
-hex are displayed. This first adapter does not interpret application-specific
-telemetry fields or judge whether a received packet is correct.
+hex are displayed. The CubeSatSim APRS comment parser extracts battery voltage,
+battery current, and the optional `C` / `S` flags. Sensor payload tokens remain
+in received order and are not assigned component-specific meanings, so unknown
+or newly added sensors remain visible. Packets without a recognized `BAT`
+field and malformed battery values are not treated as valid telemetry. The
+dashboard does not judge whether a received packet is correct.
+
+This adapter is specifically for AFSK APRS/AX.25. It does not decode binary
+FoxTelem telemetry or FUNcube.
+
+## FoxTelem FOXDB (FSK/BPSK)
+
+The RF backend can instead consume records FoxTelem has already decoded and
+saved. Install FoxTelem on the control PC and add the CubeSatSim-FSK and
+CubeSatSim-BPSK spacecraft profiles using `spacecraft/README.md`. In FoxTelem,
+set the data location under **File → Settings → Log Files Directory**. The
+backend path is the `FOXDB` subdirectory of that location, not the FoxTelem
+installation directory. For example, with FoxTelem data in `~/FoxTelem`, run:
+
+```sh
+python3 hil/server.py --rf-source foxdb --foxdb-dir "$HOME/FoxTelem/FOXDB"
+```
+
+`--rf-source` defaults to `kiss`; `--foxdb-dir` defaults to
+`~/FoxTelem/FOXDB` and must point to an existing directory when FOXDB is
+selected. A saved FOXDB fixture can be used without a receiver or lab
+hardware. For live records, leave FoxTelem running and decoding telemetry.
+This read-only adapter polls segmented `<base>_<reset>_<uptime>.log` records
+inside FOXDB. It does not use `Fox1rtTelemetry.log`, control FoxTelem, or
+demodulate FSK/BPSK itself.
+
+When a real-time row's field count matches a checked-in CubeSatSim 1.13i FSK
+or PSK profile, the profile supplies positional field names only. FOXDB values
+are kept as raw strings and displayed as **unconverted**; no engineering units
+or profile conversion curves are applied. Unknown layouts use `field_N`
+labels. This prevents encoded/raw integers from being mistaken for physical
+measurements.
 
 `GET /api/hil/v1/ssh/snapshot` provides the SSH snapshot;
-`GET /api/hil/v1/rf/stream` provides server-sent RF packet events. The page uses
-only the selected mode. This keeps hardware discovery and RF reception separate
-while allowing both to share the same interface.
+`GET /api/hil/v1/rf/stream` provides server-sent events from the selected RF
+backend. The page uses only the selected mode. This keeps hardware discovery
+and RF reception separate while allowing both to share the same interface.
 
 ## Demo fixtures and presentation
 

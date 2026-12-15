@@ -16,28 +16,9 @@ from hil.server import (
     decode_ax25_frame,
     kiss_packet_event,
     make_handler,
-    parse_runtime_power,
+    parse_cubesatsim_aprs_telemetry,
     remote_commands,
 )
-
-
-def runtime_snapshot(epoch=1000, readings=None):
-    return {
-        "schema": "cubesatsim.hil.runtime-power.v1",
-        "captured_at_epoch": epoch,
-        "source": "hardware",
-        "failure_mode": -1,
-        "readings": readings
-        if readings is not None
-        else [
-            {
-                "sample_index": index,
-                "bus_voltage_v": index + 1,
-                "current_ma": index + 10,
-            }
-            for index in range(8)
-        ],
-    }
 
 
 def ax25_address(callsign, ssid, last):
@@ -59,43 +40,6 @@ def kiss_encode(ax25_frame):
     return bytes([KISSStreamDecoder.FEND]) + data + bytes(
         [KISSStreamDecoder.FEND]
     )
-
-
-class RuntimePowerSnapshotTests(unittest.TestCase):
-    def test_maps_runtime_sample_order_to_named_channels(self):
-        report = parse_runtime_power(json.dumps(runtime_snapshot()), now=1010)
-
-        snapshot = report["raw_snapshot"]
-        self.assertEqual(report["status"], "ok")
-        self.assertEqual(snapshot["source"], "hardware")
-        self.assertEqual(snapshot["readings"][0]["channel"], "+X")
-        self.assertEqual(snapshot["readings"][0]["bus_voltage_v"], 1)
-        self.assertEqual(snapshot["readings"][2]["channel"], "+Z")
-        self.assertEqual(snapshot["readings"][2]["bus_voltage_v"], 5)
-        self.assertEqual(snapshot["readings"][2]["raw"]["current_ma"], "14.000")
-        self.assertIsNone(snapshot["readings"][0]["i2c_address_responded"])
-
-    def test_stale_and_null_values_are_not_reported_as_current_success(self):
-        readings = runtime_snapshot()["readings"]
-        readings[0]["current_ma"] = None
-        report = parse_runtime_power(
-            json.dumps(runtime_snapshot(epoch=1000, readings=readings)),
-            now=1061,
-        )
-
-        self.assertEqual(report["status"], "stale")
-        self.assertIsNone(report["raw_snapshot"]["readings"][0]["current_ma"])
-        self.assertEqual(report["raw_snapshot"]["reason"], "stale_snapshot")
-
-    def test_invalid_or_unsupported_snapshots_are_unavailable(self):
-        invalid = parse_runtime_power("{", now=1000)
-        unsupported = parse_runtime_power(
-            json.dumps({"schema": "other"}), now=1000
-        )
-
-        self.assertEqual(invalid["status"], "unavailable")
-        self.assertEqual(invalid["reason"], "invalid_snapshot")
-        self.assertEqual(unsupported["reason"], "unsupported_snapshot")
 
 
 class RFFrameTests(unittest.TestCase):
@@ -130,12 +74,49 @@ class RFFrameTests(unittest.TestCase):
         self.assertEqual(packet["decode_status"], "invalid_ax25_header")
         self.assertEqual(packet["frame_hex"], "010203")
 
+    def test_decodes_battery_and_flags_but_preserves_sensor_tokens(self):
+        information = (
+            b"=4912.34N/12345.67W\\S hi hi BAT 4.12 -25.0 C S "
+            b"OK BME280 21.5 FUTURE_SENSOR 7.2"
+        )
+        ax25 = (
+            ax25_address("APRS", 0, False)
+            + ax25_address("N0CALL", 1, True)
+            + bytes([0x03, 0xF0])
+            + information
+        )
+
+        packet = kiss_packet_event(bytes([0x00]) + ax25, now=1000)
+
+        self.assertEqual(packet["telemetry"]["status"], "decoded")
+        self.assertEqual(packet["telemetry"]["battery_voltage_v"], 4.12)
+        self.assertEqual(packet["telemetry"]["battery_current_ma"], -25.0)
+        self.assertEqual(packet["telemetry"]["flags"], ["C", "S"])
+        self.assertEqual(
+            packet["telemetry"]["payload_tokens"],
+            ["OK", "BME280", "21.5", "FUTURE_SENSOR", "7.2"],
+        )
+
+    def test_telemetry_decoder_reports_missing_or_invalid_battery_data(self):
+        self.assertEqual(
+            parse_cubesatsim_aprs_telemetry("APRS packet"),
+            {"status": "not_found"},
+        )
+        self.assertEqual(
+            parse_cubesatsim_aprs_telemetry("BAT NaN 12"),
+            {
+                "status": "invalid_battery_values",
+                "battery_voltage_raw": "NaN",
+                "battery_current_raw": "12",
+            },
+        )
+
     def test_rf_endpoint_streams_kiss_packets_as_server_sent_events(self):
         ax25 = (
             ax25_address("APRS", 0, False)
             + ax25_address("N0CALL", 1, True)
             + bytes([0x03, 0xF0])
-            + b"APRS test"
+            + b"=4912.34N/12345.67W\\S hi hi BAT 4.12 25.0 C S OK BME280 21.5"
         )
         encoded = kiss_encode(ax25)
 
@@ -156,7 +137,6 @@ class RFFrameTests(unittest.TestCase):
                 "unused",
                 "pi",
                 1,
-                "/unused",
                 "/unused",
                 "127.0.0.1",
                 receiver.server_address[1],
@@ -182,11 +162,11 @@ class RFFrameTests(unittest.TestCase):
 
         self.assertIn("event: status", stream)
         self.assertIn("event: packet", stream)
-        self.assertIn('"information_text": "APRS test"', stream)
+        self.assertIn('"battery_voltage_v": 4.12', stream)
+        self.assertIn('"payload_tokens": ["OK", "BME280", "21.5"]', stream)
 
 
 def ssh_results(commands, now):
-    snapshot = json.dumps(runtime_snapshot(epoch=now))
     values = {
         "identity": (0, "cubesatsim", ""),
         "i2c_devices": (0, "/dev/i2c-1\n/dev/i2c-3", ""),
@@ -195,7 +175,6 @@ def ssh_results(commands, now):
         "services": (0, "cubesatsim.service loaded active running", ""),
         "config_exists": (0, "", ""),
         "i2cdetect_exists": (0, "", ""),
-        "runtime_snapshot": (0, snapshot, ""),
         "payload_log": (0, "time BAT 4.1 12 _START_FLAG_data_END_FLAG_", ""),
         "payload_log_mtime": (0, str(now), ""),
     }
@@ -206,12 +185,9 @@ def ssh_results(commands, now):
 
 
 class SSHCollectorTests(unittest.TestCase):
-    def test_collects_runtime_data_over_ssh_without_probing_buses_or_uart(self):
+    def test_collects_inventory_over_ssh_without_probing_buses_or_uart(self):
         now = time.time()
-        commands = remote_commands(
-            "/run/cubesatsim-hil.snapshot.json",
-            "/home/pi/CubeSatSim/telem.txt",
-        )
+        commands = remote_commands("/home/pi/CubeSatSim/telem.txt")
         with patch(
             "hil.server.run_remote_batch",
             return_value=(0, ssh_results(commands, now), ""),
@@ -220,7 +196,7 @@ class SSHCollectorTests(unittest.TestCase):
 
         self.assertEqual(report["transport"], "ssh")
         self.assertTrue(report["ssh_ok"])
-        self.assertEqual(report["adapters"]["power"]["status"], "ok")
+        self.assertEqual(report["adapters"]["power"]["status"], "not_collected")
         self.assertEqual(report["components"]["i2c"]["buses"][1]["addresses"], ["0x44"])
         self.assertEqual(report["adapters"]["payload"]["status"], "observed")
         args = run_batch.call_args
@@ -230,12 +206,10 @@ class SSHCollectorTests(unittest.TestCase):
         self.assertNotIn("i2cdetect -r", remote_command_text)
         self.assertNotIn("config -p", remote_command_text)
         self.assertNotIn("ina219.py", remote_command_text)
+        self.assertNotIn("runtime-power", remote_command_text)
 
     def test_ssh_failure_does_not_appear_as_an_empty_hardware_inventory(self):
-        commands = remote_commands(
-            "/run/cubesatsim-hil.snapshot.json",
-            "/home/pi/CubeSatSim/telem.txt",
-        )
+        commands = remote_commands("/home/pi/CubeSatSim/telem.txt")
         failed = {
             name: CommandResult(command, 255, "", "SSH unavailable")
             for name, command in commands.items()
@@ -249,14 +223,14 @@ class SSHCollectorTests(unittest.TestCase):
         self.assertFalse(report["ssh_ok"])
         self.assertEqual(report["components"]["i2c"]["status"], "unavailable")
         self.assertEqual(report["components"]["i2c"]["buses"], [])
-        self.assertEqual(report["adapters"]["power"]["reason"], "ssh_failed")
+        self.assertEqual(report["adapters"]["power"]["status"], "not_collected")
 
 
 class DashboardApiTests(unittest.TestCase):
     def test_cancelled_http_response_does_not_raise_broken_pipe(self):
         with tempfile.TemporaryDirectory() as directory:
             handler_type = make_handler(
-                Path(directory), "unused", "pi", 1, "/unused", "/unused",
+                Path(directory), "unused", "pi", 1, "/unused",
                 "127.0.0.1", 8203,
             )
         handler = object.__new__(handler_type)
@@ -281,17 +255,13 @@ class DashboardApiTests(unittest.TestCase):
                 "10.0.0.2",
                 "pi",
                 8,
-                "/run/cubesatsim-hil.snapshot.json",
                 "/home/pi/CubeSatSim/telem.txt",
                 "127.0.0.1",
                 8203,
             )
             server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
             thread = threading.Thread(target=server.serve_forever)
-            commands = remote_commands(
-                "/run/cubesatsim-hil.snapshot.json",
-                "/home/pi/CubeSatSim/telem.txt",
-            )
+            commands = remote_commands("/home/pi/CubeSatSim/telem.txt")
             try:
                 thread.start()
                 base_url = f"http://127.0.0.1:{server.server_port}"
@@ -311,7 +281,7 @@ class DashboardApiTests(unittest.TestCase):
                 server.server_close()
 
         self.assertEqual(response_report["transport"], "ssh")
-        self.assertEqual(response_report["adapters"]["power"]["status"], "ok")
+        self.assertEqual(response_report["adapters"]["power"]["status"], "not_collected")
         self.assertEqual(page, "dashboard")
 
 
