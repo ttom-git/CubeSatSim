@@ -8,6 +8,7 @@ import json
 import re
 import subprocess
 import sys
+from typing import Optional, Sequence
 
 from dataclasses import asdict, dataclass
 
@@ -21,7 +22,11 @@ class CommandResult:
 
 
 def run_remote_batch(
-    target: str, commands: dict[str, str], timeout: float) -> tuple[int, dict[str, CommandResult], str]:
+    target: str,
+    commands: dict[str, str],
+    timeout: float,
+    ssh_options: Optional[Sequence[str]] = None,
+) -> tuple[int, dict[str, CommandResult], str]:
     script_parts = ["set +e"]   # keep batch alive through command errors
 
     #bash script constructor
@@ -34,7 +39,7 @@ def run_remote_batch(
 
 
     result = subprocess.run(
-        ["ssh", target, "\n".join(script_parts)],
+        ["ssh", *(ssh_options or ()), target, "\n".join(script_parts)],
         capture_output=True,
         text=True,
         timeout=timeout,
