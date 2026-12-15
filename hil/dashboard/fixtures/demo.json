@@ -1,0 +1,232 @@
+{
+  "_fixture": {
+    "note": "Dati di esempio, NON live.",
+    "captured_at": "fixture (nessun orario reale)"
+  },
+  "schema": "cubesatsim.hil.inventory.v2",
+  "target": "pi@cubesatsim.local",
+  "ssh_ok": true,
+  "components": {
+    "i2c": {
+      "status": "observed",
+      "buses": [
+        {
+          "bus": 1,
+          "device": "/dev/i2c-1",
+          "addresses": [
+            "0x44"
+          ],
+          "scan_status": "ok",
+          "raw_scan": "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n00:          -- -- -- -- -- -- -- -- -- -- -- -- --\n10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n30: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n40: -- -- -- -- 44 -- -- -- -- -- -- -- -- -- -- --\n50: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n60: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n70: -- -- -- -- -- -- -- --                        \n",
+          "raw_error": ""
+        },
+        {
+          "bus": 3,
+          "device": "/dev/i2c-3",
+          "addresses": [],
+          "scan_status": "ok",
+          "raw_scan": "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n00:          -- -- -- -- -- -- -- -- -- -- -- -- --\n10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n30: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n40: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n50: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n60: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n70: -- -- -- -- -- -- -- --                        \n",
+          "raw_error": ""
+        }
+      ]
+    },
+    "serial": {
+      "status": "observed",
+      "devices": [
+        "/dev/serial0",
+        "/dev/ttyAMA0"
+      ]
+    },
+    "services": {
+      "status": "observed",
+      "running": [
+        "cubesatsim.service loaded active running CubeSatSim",
+        "ssh.service loaded active running OpenBSD Secure Shell server"
+      ]
+    }
+  },
+  "adapters": {
+    "power": {
+      "adapter": "cubesatsim.config-v",
+      "status": "ok",
+      "readings": {
+        "+X": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "+Y": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "+Z": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "-X": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "-Y": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "-Z": {
+          "voltage_v": 0.0,
+          "current_ma": 0,
+          "status": "ok"
+        },
+        "Bat": {
+          "voltage_v": 4.873,
+          "current_ma": 112,
+          "status": "ok"
+        },
+        "Bat2": {
+          "voltage_v": 0.004,
+          "current_ma": 0,
+          "status": "ok"
+        }
+      },
+      "raw_output": "+X 0.000 V 0 mA\n+Y 0.000 V 0 mA\n(output di esempio)\n",
+      "raw_error": "",
+      "raw_snapshot": {
+        "adapter": "ina219.py",
+        "status": "ok",
+        "readings": [
+          {
+            "reader": "INA219 driver",
+            "channel": "+X",
+            "role": "solar_panel",
+            "bus": 1,
+            "address": "0x40",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": false
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "+Y",
+            "role": "solar_panel",
+            "bus": 1,
+            "address": "0x41",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": false
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "+Z",
+            "role": "solar_panel",
+            "bus": 3,
+            "address": "0x40",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": true
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "-X",
+            "role": "solar_panel",
+            "bus": 3,
+            "address": "0x41",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": true
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "-Y",
+            "role": "solar_panel",
+            "bus": 3,
+            "address": "0x44",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": null
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "-Z",
+            "role": "solar_panel",
+            "bus": 3,
+            "address": "0x45",
+            "bus_voltage_v": 0.0,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.000",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": true
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "Bat",
+            "role": "battery",
+            "bus": 1,
+            "address": "0x44",
+            "bus_voltage_v": 4.873,
+            "current_ma": 112.406,
+            "raw": {
+              "bus_voltage_v": "4.873",
+              "current_ma": "112.406"
+            },
+            "i2c_address_responded": true
+          },
+          {
+            "reader": "INA219 driver",
+            "channel": "Bat2",
+            "role": "battery",
+            "bus": 1,
+            "address": "0x45",
+            "bus_voltage_v": 0.004,
+            "current_ma": 0.0,
+            "raw": {
+              "bus_voltage_v": "0.004",
+              "current_ma": "0.000"
+            },
+            "i2c_address_responded": false
+          }
+        ],
+        "raw_output": "(output di esempio di ina219.py)\n",
+        "raw_error": ""
+      }
+    },
+    "payload": {
+      "adapter": "cubesatsim.config-p",
+      "status": "observed",
+      "raw_output": "_START_FLAG_OK BME280 25.1 C 1008.3 hPa 41.0 % MPU6050 ax 0.01 ay -0.02 az 0.98 gx 0.3 gy -0.1 gz 0.0_END_FLAG_\n_START_FLAG_OK BME280 25.1 C 1008.3 hPa 41.1 % MPU6050 ax 0.00 ay -0.02 az 0.99 gx 0.2 gy -0.1 gz 0.1_END_FLAG_\n_START_FLAG_OK BME28",
+      "raw_error": ""
+    }
+  },
+  "raw": {
+    "identity": {
+      "command": "uname -a; cat /etc/os-release",
+      "returncode": 0,
+      "stdout": "(output di esempio)\n",
+      "stderr": ""
+    }
+  }
+}

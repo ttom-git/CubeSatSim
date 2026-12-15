@@ -1,10 +1,20 @@
-import { createSource, FIXTURES } from './source.js';
+import { createSource, FIXTURES, MODES } from './source.js';
 import { esc, isObj, dig, classifyNumber, splitFrames, normAddr } from './format.js';
 
 const $ = id => document.getElementById(id);
 const source = createSource();
-const S = { snap: null, err: null, tab: 'overview', fixture: 'demo' };
-const TABS = [['overview', 'Overview'], ['power', 'INA / Power'], ['payload', 'Payload'], ['i2c', 'I²C e Unknown'], ['diag', 'Servizi e diagnostica'], ['json', 'Raw JSON']];
+const S = {
+  snap: null,
+  err: null,
+  tab: source.kind === 'rf' ? 'rf' : 'overview',
+  fixture: 'demo',
+  rfEvents: [],
+  rfStatus: { status: 'not_connected' },
+};
+let stopRf = null;
+const TABS = [['overview', 'Overview'], ['power', 'INA / Power'], ['payload', 'Pico / UART'], ['i2c', 'I²C e Unknown'], ['diag', 'Servizi e diagnostica'], ['json', 'Raw JSON']];
+const RF_TABS = [['rf', 'Ricezione RF'], ['json', 'Raw JSON']];
+const visibleTabs = () => source.kind === 'rf' ? RF_TABS : TABS;
 
 // ---------- small renderers (every raw string is escaped: it is untrusted text)
 const absent = t => `<span class="absent">${t}</span>`;
@@ -22,8 +32,13 @@ function num(v, rawStr) {
     : c === 'near' ? `<span class="near mono">${txt}<span class="tag">≈ 0</span></span>` : `<span class="mono">${txt}</span>`;
 }
 const nearAbs = () => { const x = parseFloat($('near').value); return Number.isFinite(x) && x >= 0 ? x : 0; };
-const sshState = s => s.ssh_ok === true ? 'SSH riuscito' : s.ssh_ok === false ? 'SSH FALLITO' : 'stato SSH non indicato';
-const notAcquired = s => s.ssh_ok === false;
+const sshState = s => s.transport === 'local'
+  ? s.collector_ok === false ? 'raccolta locale FALLITA' : 'raccolta locale riuscita'
+  : s.ssh_ok === true ? 'SSH riuscito' : s.ssh_ok === false ? 'SSH FALLITO' : 'stato SSH non indicato';
+const notAcquired = s => s.transport === 'local' ? s.collector_ok === false : s.ssh_ok === false;
+const acquisitionFailure = s => s.transport === 'local'
+  ? 'non acquisito (raccolta locale fallita)'
+  : 'non acquisito (SSH fallito)';
 const table = (cap, head, rows) => `<div class="tablewrap"><table><caption>${cap}</caption><thead><tr>${head.map(h => `<th scope="col">${h}</th>`).join('')}</tr></thead><tbody>${rows.join('') || `<tr><td colspan="${head.length}">${absent('nessuna riga nello snapshot')}</td></tr>`}</tbody></table></div>`;
 const kv = pairs => `<dl class="kv">${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
 
@@ -32,10 +47,10 @@ const V = {};
 V.overview = s => {
   const c = s.components ?? {}, a = s.adapters ?? {};
   const buses = c.i2c?.buses, ser = c.serial?.devices, run = c.services?.running;
-  const na = notAcquired(s) ? absent('non acquisito (SSH fallito)') : null;
+  const na = notAcquired(s) ? absent(acquisitionFailure(s)) : null;
   const when = s.captured_at ?? s.timestamp ?? s._fixture?.captured_at;
-  return (notAcquired(s) ? `<div class="banner" role="alert"><strong>Connessione SSH fallita.</strong> Le liste vuote qui sotto non significano “nessun dispositivo”: i dati non sono stati acquisiti.<br>Dettaglio: ${show(s.error ?? s.ssh_error ?? s.raw?.ssh?.stderr)}</div>` : '') +
-    `<h2>Connessione</h2>` + kv([['Target', show(s.target)], ['Esito SSH', esc(sshState(s))], ['Schema', show(s.schema)], ['Ultimo aggiornamento noto', when ? esc(when) : absent('non fornito dallo snapshot')]]) +
+  return (notAcquired(s) ? `<div class="banner" role="alert"><strong>Acquisizione fallita.</strong> Le liste vuote qui sotto non significano “nessun dispositivo”: i dati non sono stati acquisiti.<br>Dettaglio: ${show(s.error ?? s.ssh_error ?? s.raw?.ssh?.stderr)}</div>` : '') +
+    `<h2>Connessione</h2>` + kv([['Target', show(s.target)], ['Trasporto', show(s.transport ?? 'ssh')], ['Esito acquisizione', esc(sshState(s))], ['Schema', show(s.schema)], ['Ultimo aggiornamento noto', when ? esc(when) : absent('non fornito dallo snapshot')]]) +
     `<h2>Acquisizione</h2>` + kv([
       ['Servizi (righe raw)', na ?? (Array.isArray(run) ? `${run.length} righe, stato ${status(c.services?.status)}` : absent('non presente'))],
       ['Bus I²C', na ?? (Array.isArray(buses) ? buses.map(b => `bus ${esc(b.bus)} (${esc(b.device ?? '?')}): scan_status ${status(b.scan_status)}, ${Array.isArray(b.addresses) ? b.addresses.length + ' indirizzi osservati' : 'indirizzi non presenti'}`).join('<br>') || absent('nessun bus nello snapshot') : absent('non presente'))],
@@ -49,24 +64,34 @@ V.power = s => {
   if (!p) return `<h2>INA / Power</h2><p>${absent('adapter power non presente nello snapshot')}</p>`;
   const cv = isObj(p.readings) ? Object.entries(p.readings) : [];
   const rs = p.raw_snapshot, rr = Array.isArray(rs?.readings) ? rs.readings : [];
-  const scan = ch => (b, a) => { const bus = s.components?.i2c?.buses?.find(x => x.bus === b); return Array.isArray(bus?.addresses) ? (bus.addresses.map(normAddr).includes(normAddr(a)) ? 'sì' : 'no') : absent('—'); };
+  const runtimeSnapshot = rs?.adapter === 'cubesatsim.runtime-power';
+  const activeScan = s.components?.i2c?.buses?.some(x => x.scan_status === 'ok');
+  const configTable = p.adapter === 'cubesatsim.config-v' || cv.length
+    ? table('config -v (adapter cubesatsim.config-v)', ['Canale', 'Tensione V', 'Corrente mA (interi)', 'Stato lettura'], cv.map(([ch, r]) => `<tr><th scope="row">${esc(ch)}</th><td>${num(r?.voltage_v)}</td><td>${num(r?.current_ma)}</td><td>${status(r?.status)}</td></tr>`))
+    : `<p class="note">config -v non eseguito: i valori seguenti provengono dal campionamento già effettuato dal runtime.</p>`;
+  const scan = (b, a) => {
+    const bus = s.components?.i2c?.buses?.find(x => x.bus === b);
+    if (bus?.scan_status !== 'ok') return absent('scansione non eseguita');
+    return Array.isArray(bus.addresses) ? (bus.addresses.map(normAddr).includes(normAddr(a)) ? 'sì' : 'no') : absent('—');
+  };
+  const measurementText = runtimeSnapshot ? 'valore serializzato nel runtime' : 'raw';
   return `<h2>INA / Power</h2>
-  <p class="note">Due fonti distinte, con precisione diversa: <code>config -v</code> mostra correnti arrotondate a mA interi; lo snapshot di <code>ina219.py</code> riporta stringhe a tre decimali. Un valore zero è un valore, non un esito.</p>
+  <p class="note">${runtimeSnapshot ? 'Valori letti dal runtime CubeSatSim e pubblicati passivamente; nessuna seconda lettura I²C viene avviata dal backend. Le stringhe a tre decimali rappresentano i valori runtime dopo il parsing, non i registri grezzi INA.' : 'Due fonti distinte, con precisione diversa: <code>config -v</code> mostra correnti arrotondate a mA interi; lo snapshot di <code>ina219.py</code> riporta stringhe a tre decimali.'} Un valore zero è un valore, non un esito.</p>
   <p>Adapter <code>${esc(p.adapter ?? '?')}</code>: ${status(p.status)}</p>` +
-    table('config -v (adapter cubesatsim.config-v)', ['Canale', 'Tensione V', 'Corrente mA (interi)', 'Stato lettura'], cv.map(([ch, r]) => `<tr><th scope="row">${esc(ch)}</th><td>${num(r?.voltage_v)}</td><td>${num(r?.current_ma)}</td><td>${status(r?.status)}</td></tr>`)) +
-    `<h3>Output originale di config -v</h3>${pre(p.raw_output)}${p.raw_error ? `<h3>Errore</h3>${pre(p.raw_error)}` : ''}` +
-    `<h2>raw_snapshot (ina219.py)</h2>${rs ? `<p>Adapter <code>${esc(rs.adapter ?? '?')}</code>: ${status(rs.status)}</p>` : ''}` +
-    table('Letture dello snapshot', ['Canale', 'Ruolo', 'Bus', 'Indirizzo', 'bus_voltage_v', 'current_ma', 'raw tensione', 'raw corrente', 'i2c_address_responded', 'Indirizzo nella scansione del bus'],
-      rr.map(r => `<tr><th scope="row">${esc(r.channel)}</th><td>${show(r.role)}</td><td>${show(r.bus)}</td><td class="mono">${show(r.address)}</td><td>${num(r.bus_voltage_v, r.raw?.bus_voltage_v)}</td><td>${num(r.current_ma, r.raw?.current_ma)}</td><td class="mono">${show(r.raw?.bus_voltage_v)}</td><td class="mono">${show(r.raw?.current_ma)}</td><td>${tri(r.i2c_address_responded)}</td><td>${scan()(r.bus, r.address)}</td></tr>`)) +
-    (rs ? `<h3>Output originale di ina219.py</h3>${pre(rs.raw_output)}${rs.raw_error ? `<h3>Errore</h3>${pre(rs.raw_error)}` : ''}` : '');
+    configTable +
+    (p.adapter === 'cubesatsim.config-v' ? `<h3>Output originale di config -v</h3>${pre(p.raw_output)}${p.raw_error ? `<h3>Errore</h3>${pre(p.raw_error)}` : ''}` : '') +
+    `<h2>${runtimeSnapshot ? 'Snapshot del runtime' : 'raw_snapshot (ina219.py)'}</h2>${rs ? `<p>Adapter <code>${esc(rs.adapter ?? '?')}</code>: ${status(rs.status)}${rs.source ? `; sorgente: ${esc(rs.source)}` : ''}${rs.failure_mode !== undefined ? `; failure_mode: ${show(rs.failure_mode)}` : ''}${rs.captured_at ? `; timestamp: ${esc(rs.captured_at)}` : ''}</p>` : ''}` +
+    table(runtimeSnapshot ? 'Letture già campionate dal runtime' : 'Letture dello snapshot', ['Canale', 'Ruolo', 'Bus', 'Indirizzo', 'bus_voltage_v', 'current_ma', `${measurementText} tensione`, `${measurementText} corrente`, 'i2c_address_responded', activeScan ? 'Indirizzo nella scansione del bus' : 'Confronto con scansione'],
+      rr.map(r => `<tr><th scope="row">${esc(r.channel)}</th><td>${show(r.role)}</td><td>${show(r.bus)}</td><td class="mono">${show(r.address)}</td><td>${num(r.bus_voltage_v, r.raw?.bus_voltage_v)}</td><td>${num(r.current_ma, r.raw?.current_ma)}</td><td class="mono">${show(r.raw?.bus_voltage_v)}</td><td class="mono">${show(r.raw?.current_ma)}</td><td>${tri(r.i2c_address_responded)}</td><td>${scan(r.bus, r.address)}</td></tr>`)) +
+    (rs ? `<h3>Output originale</h3>${pre(rs.raw_output)}${rs.raw_error ? `<h3>Errore</h3>${pre(rs.raw_error)}` : ''}` : '');
 };
 
 V.payload = s => {
   const p = s.adapters?.payload;
-  if (!p) return `<h2>Payload</h2><p>${absent('adapter payload non presente nello snapshot')}</p>`;
+  if (!p) return `<h2>Pico / UART</h2><p>${absent('adapter payload non presente nello snapshot')}</p>`;
   const { frames, outside } = splitFrames(p.raw_output);
-  return `<h2>Payload (flusso seriale della Pico)</h2>
-  <p class="note">Adapter <code>${esc(p.adapter ?? '?')}</code>: ${status(p.status)}. I frame sono mostrati esattamente come ricevuti, delimitati da <code>_START_FLAG_</code> e <code>_END_FLAG_</code>. Nessun parser BME280/MPU6050 è attivo in questo prototipo.</p>` +
+  return `<h2>Pico / UART (log del runtime)</h2>
+  <p class="note">Adapter <code>${esc(p.adapter ?? '?')}</code>: ${status(p.status)}. I frame provengono dal log passivo del runtime, non da una lettura concorrente della UART; sono mostrati delimitati da <code>_START_FLAG_</code> e <code>_END_FLAG_</code>. Nessun parser BME280/MPU6050 è attivo in questo prototipo.</p>` +
     `<h3>Frame delimitati: ${frames.length}</h3>` + (frames.length ? frames.map((f, i) => `<p class="mono">Frame ${i + 1}</p>${pre(f)}`).join('') : `<p>${absent('nessun frame completo nell’output')}</p>`) +
     (outside.trim() ? `<h3>Testo fuori dai marcatori</h3>${pre(outside)}` : '') +
     `<details><summary>Output seriale completo</summary>${pre(p.raw_output)}</details>${p.raw_error ? `<h3>Errore</h3>${pre(p.raw_error)}` : ''}`;
@@ -74,8 +99,9 @@ V.payload = s => {
 
 V.i2c = s => {
   const buses = s.components?.i2c?.buses;
-  if (notAcquired(s) && !Array.isArray(buses)) return `<h2>I²C e Unknown</h2><p>${absent('non acquisito (SSH fallito)')}</p>`;
-  return `<h2>I²C e Unknown</h2><p class="note">Sono indirizzi <strong>osservati</strong> da una scansione, non dispositivi identificati: nessun modello viene attribuito. La lunghezza dell’elenco è quella ricevuta dal backend.</p>` +
+  if (notAcquired(s) && !Array.isArray(buses)) return `<h2>I²C e Unknown</h2><p>${absent(acquisitionFailure(s))}</p>`;
+  const activeScan = Array.isArray(buses) && buses.some(b => b.scan_status === 'ok');
+  return `<h2>I²C e Unknown</h2><p class="note">${activeScan ? 'Gli indirizzi sono <strong>osservati</strong> da una scansione, non dispositivi identificati: nessun modello viene attribuito.' : 'Nessuna scansione I²C attiva è stata eseguita da questa API. Gli eventuali indirizzi sono client registrati in sysfs, non una lista completa dei dispositivi sul bus.'} La lunghezza dell’elenco è quella ricevuta dal backend.</p>` +
     (Array.isArray(buses) ? buses.map(b => `<h3>Bus ${esc(b.bus)} (${esc(b.device ?? '?')}): scan_status ${status(b.scan_status)}</h3>` +
       (Array.isArray(b.addresses) ? `<p>${b.addresses.length} indirizzi osservati${b.addresses.length > 20 ? ' (elenco molto lungo: va letto come ricevuto, non come numero di sensori)' : ''}</p><div class="chips mono">${b.addresses.map(a => `<span>${esc(a)}</span>`).join('') || absent('nessun indirizzo')}</div>` : `<p>${absent('addresses non presente')}</p>`) +
       `<details><summary>raw_scan</summary>${pre(b.raw_scan)}</details>${b.raw_error ? `<h3>raw_error</h3>${pre(b.raw_error)}` : ''}`).join('') : `<p>${absent('components.i2c.buses non presente')}</p>`);
@@ -84,40 +110,102 @@ V.i2c = s => {
 V.diag = s => {
   const run = s.components?.services?.running, raw = s.raw;
   return `<h2>Servizi</h2><p>Stato elenco: ${status(s.components?.services?.status)}</p>` +
-    (Array.isArray(run) ? (run.length ? pre(run.join('\n')) : `<p>${absent(notAcquired(s) ? 'non acquisito (SSH fallito)' : 'lista vuota ricevuta')}</p>`) : `<p>${absent('non presente')}</p>`) +
+    (Array.isArray(run) ? (run.length ? pre(run.join('\n')) : `<p>${absent(notAcquired(s) ? acquisitionFailure(s) : 'lista vuota ricevuta')}</p>`) : `<p>${absent('non presente')}</p>`) +
     `<h2>Comandi eseguiti sulla Zero</h2>` + (isObj(raw) && Object.keys(raw).length ? Object.entries(raw).map(([k, r]) =>
       `<details><summary>${esc(k)} (returncode ${show(r?.returncode)})</summary>${kv([['Comando', `<code>${esc(r?.command ?? '')}</code>`]])}<h3>stdout</h3>${pre(r?.stdout)}<h3>stderr</h3>${pre(r?.stderr)}</details>`).join('') : `<p>${absent('raw non presente nello snapshot')}</p>`);
 };
 
 V.json = s => `<h2>Raw JSON</h2><p class="note">Snapshot completo, inclusi i campi sconosciuti.</p><p><button id="copy" type="button">Copia</button> <button id="dl" type="button">Scarica .json</button> <span id="copied" role="status"></span></p><pre>${esc(JSON.stringify(s, null, 2))}</pre>`;
 
+V.rf = state => {
+  const rows = [...state.rfEvents].reverse().map(packet =>
+    `<tr><td class="mono">${esc(packet.received_at)}</td><td>${show(packet.destination)}</td><td>${show(packet.source)}</td><td>${status(packet.decode_status)}</td><td>${show(packet.information_text)}</td><td><details><summary>AX.25 raw</summary><code>${esc(packet.frame_hex)}</code><br>Information hex: <code>${esc(packet.information_hex)}</code></details></td></tr>`
+  );
+  return `<h2>RF ONLY — Direwolf / AFSK</h2>
+    <p>Stato ricevitore: ${status(state.rfStatus.status)}${state.rfStatus.error ? `<br>Dettaglio: ${show(state.rfStatus.error)}` : ''}</p>
+    <p>${state.rfEvents.length} frame ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell’esito radio.</p>` +
+    table('Frame AX.25 ricevuti', ['Ora', 'Destinazione', 'Sorgente', 'Decodifica header', 'Informazione', 'Frame grezzo'], rows);
+};
+
 // ---------- shell
 function render() {
-  const live = source.kind === 'live';
-  $('badge').className = 'badge' + (live ? ' live' : '');
-  $('badge').textContent = live ? 'LIVE (endpoint proposto)' : 'DEMO / FIXTURE: dati NON live';
-  $('srcline').textContent = live ? `sorgente: ${source.url}` : `sorgente: fixtures/${S.fixture}.json`;
-  $('fixwrap').hidden = live;
-  $('tabs').innerHTML = TABS.map(([id, l]) => `<button role="tab" id="t-${id}" aria-selected="${id === S.tab}" aria-controls="view" tabindex="${id === S.tab ? 0 : -1}" data-tab="${id}">${l}</button>`).join('');
+  const badge = source.kind === 'ssh' ? 'SSH ONLY' : source.kind === 'rf' ? 'RF ONLY' : 'DEMO / FIXTURE: dati NON live';
+  $('badge').className = 'badge' + (source.kind === 'fixture' ? '' : ' live');
+  $('badge').textContent = badge;
+  $('srcline').textContent = source.kind === 'rf'
+    ? 'sorgente: stream KISS TCP di Direwolf'
+    : source.kind === 'ssh'
+      ? 'sorgente: snapshot remoto via SSH'
+      : `sorgente: fixtures/${S.fixture}.json`;
+  $('mode').value = source.mode;
+  $('fixwrap').hidden = source.kind !== 'fixture';
+  const tabs = visibleTabs();
+  $('tabs').innerHTML = tabs.map(([id, l]) => `<button role="tab" id="t-${id}" aria-selected="${id === S.tab}" aria-controls="view" tabindex="${id === S.tab ? 0 : -1}" data-tab="${id}">${esc(l)}</button>`).join('');
   $('view').setAttribute('aria-labelledby', 't-' + S.tab);
-  $('view').innerHTML = S.err ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>` : S.snap ? V[S.tab](S.snap) : '…';
+  $('view').innerHTML = S.err
+    ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>`
+    : source.kind === 'rf'
+      ? S.tab === 'json' ? V.json(S.snap) : V.rf(S)
+      : S.snap ? V[S.tab](S.snap) : '…';
   if (S.tab === 'json' && S.snap) {
     $('copy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S.snap, null, 2)); $('copied').textContent = 'Copiato.'; } catch (e) { $('copied').textContent = 'Copia non riuscita: ' + e.message; } };
     $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.snap, null, 2)], { type: 'application/json' })); a.download = 'snapshot.json'; a.click(); };
   }
 }
 async function load() {
+  if (stopRf) {
+    stopRf();
+    stopRf = null;
+  }
+  if (source.kind === 'rf') {
+    S.err = null;
+    S.rfEvents = [];
+    S.rfStatus = { status: 'connecting' };
+    const updateSnapshot = () => {
+      S.snap = {
+        schema: 'cubesatsim.hil.rf.v1',
+        transport: 'rf',
+        receiver: 'Direwolf KISS',
+        status: S.rfStatus,
+        events: S.rfEvents,
+      };
+      render();
+    };
+    updateSnapshot();
+    stopRf = source.subscribe({
+      onStatus: statusUpdate => {
+        S.rfStatus = statusUpdate;
+        updateSnapshot();
+      },
+      onPacket: packet => {
+        S.rfEvents.push(packet);
+        if (S.rfEvents.length > 100) S.rfEvents.shift();
+        updateSnapshot();
+      },
+    });
+    return;
+  }
   try { S.snap = await source.load(S.fixture); S.err = null; } catch (e) { S.snap = null; S.err = String(e.message ?? e); }
   render();
 }
 $('tabs').addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { S.tab = t.dataset.tab; location.hash = S.tab; render(); } });
 $('tabs').addEventListener('keydown', e => {
-  const i = TABS.findIndex(t => t[0] === S.tab), d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-  if (d) { S.tab = TABS[(i + d + TABS.length) % TABS.length][0]; render(); $('t-' + S.tab).focus(); }
+  const tabs = visibleTabs();
+  const i = tabs.findIndex(t => t[0] === S.tab), d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (d) { S.tab = tabs[(i + d + tabs.length) % tabs.length][0]; render(); $('t-' + S.tab).focus(); }
 });
+$('mode').innerHTML = MODES.map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('');
+$('mode').value = source.mode;
+$('mode').onchange = e => {
+  const url = new URL(location.href);
+  url.searchParams.set('mode', e.target.value);
+  url.searchParams.delete('source');
+  location.href = url.toString();
+};
 $('fixture').innerHTML = FIXTURES.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
 $('fixture').onchange = e => { S.fixture = e.target.value; load(); };
 $('near').oninput = render;
 $('reload').onclick = load;
-if (TABS.some(t => t[0] === location.hash.slice(1))) S.tab = location.hash.slice(1);
+if (visibleTabs().some(t => t[0] === location.hash.slice(1))) S.tab = location.hash.slice(1);
+window.addEventListener('pagehide', () => { if (stopRf) stopRf(); });
 load();

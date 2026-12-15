@@ -1,5 +1,4 @@
-// Pure helpers (no DOM). Presentation only: nothing here judges a measurement.
-export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 export function dig(o, path) {
   let c = o;

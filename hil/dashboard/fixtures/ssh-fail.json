@@ -1,0 +1,25 @@
+{
+  "_fixture": {
+    "note": "Dati di esempio, NON live."
+  },
+  "schema": "cubesatsim.hil.inventory.v2",
+  "target": "pi@cubesatsim.local",
+  "ssh_ok": false,
+  "error": "ssh: connect to host cubesatsim.local port 22: No route to host",
+  "components": {
+    "i2c": {
+      "status": "unavailable",
+      "buses": []
+    },
+    "serial": {
+      "status": "unavailable",
+      "devices": []
+    },
+    "services": {
+      "status": "unavailable",
+      "running": []
+    }
+  },
+  "adapters": {},
+  "raw": {}
+}
