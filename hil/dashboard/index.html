@@ -19,6 +19,11 @@
     <label id="fixwrap">Fixture <select id="fixture"></select></label>
     <label>Vicino a zero se |valore| ≤ <input id="near" type="number" min="0" step="any" value="0.01" inputmode="decimal"></label>
     <button id="reload" type="button">Ricarica</button>
+    <div class="logging-controls" aria-label="Telemetry logging">
+      <button id="log-start" type="button">Start logging</button>
+      <button id="log-stop" type="button" hidden>Stop logging</button>
+      <span id="log-status" role="status">Logging off</span>
+    </div>
   </div>
 </header>
 <nav id="tabs" role="tablist" aria-label="Sezioni"></nav>

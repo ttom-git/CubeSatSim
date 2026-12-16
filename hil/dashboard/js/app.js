@@ -10,11 +10,72 @@ const S = {
   fixture: 'demo',
   rfEvents: [],
   rfStatus: { status: 'not_connected' },
+  logging: { active: false, events: 0, rows: 0 },
 };
 let stopRf = null;
+let sshPollTimer = null;
+let sshLoadInFlight = false;
 const TABS = [['overview', 'Overview'], ['power', 'INA / Power'], ['payload', 'Pico / UART'], ['i2c', 'I²C e Unknown'], ['diag', 'Servizi e diagnostica'], ['json', 'Raw JSON']];
 const RF_TABS = [['rf', 'Ricezione RF'], ['json', 'Raw JSON']];
 const visibleTabs = () => source.kind === 'rf' ? RF_TABS : TABS;
+
+async function loggingRequest(path, body) {
+  const response = await fetch(`/api/hil/v1/log/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error ?? `logging API: HTTP ${response.status}`);
+  return result;
+}
+
+function renderLoggingControls() {
+  const active = S.logging.active === true;
+  const compatible = S.logging.source_mode === source.mode;
+  $('log-start').disabled = source.kind === 'fixture' || active;
+  $('log-stop').hidden = !active;
+  $('log-status').className = active ? 'recording' : '';
+  if (S.logging.error) {
+    $('log-status').textContent = `Logging error: ${S.logging.error}`;
+  } else if (active) {
+    const sourceText = compatible
+      ? `${S.logging.source_backend} — ${S.logging.events} events / ${S.logging.rows} fields`
+      : `active for ${S.logging.source_mode}; current mode is not being logged`;
+    $('log-status').textContent = `${sourceText}; ${S.logging.path}`;
+  } else if (source.kind === 'fixture') {
+    $('log-status').textContent = 'Select SSH or RF to log live data';
+  } else {
+    $('log-status').textContent = 'Logging off';
+  }
+}
+
+async function appendLogRecord(eventType, record) {
+  if (!S.logging.active || S.logging.source_mode !== source.mode) return;
+  try {
+    S.logging = await loggingRequest('append', {
+      source_mode: source.mode,
+      event_type: eventType,
+      record,
+    });
+    S.logging.error = null;
+  } catch (error) {
+    if (S.logging.active && S.logging.source_mode === source.mode) {
+      S.logging.error = error.message;
+    }
+  }
+  renderLoggingControls();
+}
+
+function updateLoggingPoll() {
+  if (sshPollTimer !== null) {
+    clearInterval(sshPollTimer);
+    sshPollTimer = null;
+  }
+  if (source.kind === 'ssh' && S.logging.active && S.logging.source_mode === 'ssh') {
+    sshPollTimer = setInterval(() => { void load(); }, 5000);
+  }
+}
 
 // ---------- small renderers (every raw string is escaped: it is untrusted text)
 const absent = t => `<span class="absent">${t}</span>`;
@@ -180,6 +241,7 @@ function render() {
     $('copy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S.snap, null, 2)); $('copied').textContent = 'Copiato.'; } catch (e) { $('copied').textContent = 'Copia non riuscita: ' + e.message; } };
     $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.snap, null, 2)], { type: 'application/json' })); a.download = 'snapshot.json'; a.click(); };
   }
+  renderLoggingControls();
 }
 async function load() {
   if (stopRf) {
@@ -204,9 +266,11 @@ async function load() {
     stopRf = source.subscribe({
       onStatus: statusUpdate => {
         S.rfStatus = statusUpdate;
+        void appendLogRecord('receiver_status', statusUpdate);
         updateSnapshot();
       },
       onPacket: packet => {
+        void appendLogRecord('rf_record', packet);
         S.rfEvents.push(packet);
         if (S.rfEvents.length > 100) S.rfEvents.shift();
         updateSnapshot();
@@ -214,7 +278,24 @@ async function load() {
     });
     return;
   }
-  try { S.snap = await source.load(S.fixture); S.err = null; } catch (e) { S.snap = null; S.err = String(e.message ?? e); }
+  if (source.kind === 'ssh' && sshLoadInFlight) return;
+  if (source.kind === 'ssh') sshLoadInFlight = true;
+  try {
+    S.snap = await source.load(S.fixture);
+    S.err = null;
+    if (source.kind === 'ssh') await appendLogRecord('ssh_snapshot', S.snap);
+  } catch (e) {
+    S.snap = null;
+    S.err = String(e.message ?? e);
+    if (source.kind === 'ssh') {
+      await appendLogRecord('ssh_error', {
+        error: S.err,
+        captured_at: new Date().toISOString(),
+      });
+    }
+  } finally {
+    if (source.kind === 'ssh') sshLoadInFlight = false;
+  }
   render();
 }
 $('tabs').addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { S.tab = t.dataset.tab; location.hash = S.tab; render(); } });
@@ -225,7 +306,17 @@ $('tabs').addEventListener('keydown', e => {
 });
 $('mode').innerHTML = MODES.map(([key, label]) => `<option value="${key}">${esc(label)}</option>`).join('');
 $('mode').value = source.mode;
-$('mode').onchange = e => {
+$('mode').onchange = async e => {
+  if (S.logging.active) {
+    try {
+      S.logging = await loggingRequest('stop');
+      updateLoggingPoll();
+    } catch (error) {
+      S.logging.error = error.message;
+      renderLoggingControls();
+      return;
+    }
+  }
   const url = new URL(location.href);
   url.searchParams.set('mode', e.target.value);
   url.searchParams.delete('source');
@@ -235,6 +326,48 @@ $('fixture').innerHTML = FIXTURES.map(([k, l]) => `<option value="${k}">${esc(l)
 $('fixture').onchange = e => { S.fixture = e.target.value; load(); };
 $('near').oninput = render;
 $('reload').onclick = load;
+$('log-start').onclick = async () => {
+  try {
+    S.logging = await loggingRequest('start', { source_mode: source.mode });
+    S.logging.error = null;
+    updateLoggingPoll();
+    renderLoggingControls();
+    if (source.kind === 'ssh') await load();
+  } catch (error) {
+    S.logging.error = error.message;
+    renderLoggingControls();
+  }
+};
+$('log-stop').onclick = async () => {
+  try {
+    S.logging = await loggingRequest('stop');
+    S.logging.error = null;
+    updateLoggingPoll();
+  } catch (error) {
+    S.logging.error = error.message;
+  }
+  renderLoggingControls();
+};
 if (visibleTabs().some(t => t[0] === location.hash.slice(1))) S.tab = location.hash.slice(1);
-window.addEventListener('pagehide', () => { if (stopRf) stopRf(); });
-load();
+window.addEventListener('pagehide', () => {
+  if (stopRf) stopRf();
+  if (S.logging.active) {
+    navigator.sendBeacon(
+      '/api/hil/v1/log/stop',
+      new Blob(['{}'], { type: 'application/json' }),
+    );
+  }
+});
+async function initialize() {
+  try {
+    const response = await fetch('/api/hil/v1/log/status', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`logging status: HTTP ${response.status}`);
+    S.logging = await response.json();
+    updateLoggingPoll();
+  } catch (error) {
+    S.logging.error = error.message;
+  }
+  renderLoggingControls();
+  await load();
+}
+initialize();

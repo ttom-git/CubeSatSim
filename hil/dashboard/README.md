@@ -83,6 +83,20 @@ measurements.
 backend. The page uses only the selected mode. This keeps hardware discovery
 and RF reception separate while allowing both to share the same interface.
 
+## Logging
+
+In SSH or RF mode, use **Start logging** and **Stop logging** in the header.
+SSH snapshots are collected every five seconds while logging is active. RF
+packets/FOXDB rows and receiver status updates are logged as they arrive.
+Logs are written on the PC running the HIL server, one CSV file per session,
+to `~/CubeSatSim-HIL/logs/` by default; override this with `--log-dir`.
+
+The CSV uses one row per field, with `event_id` grouping fields from the same
+snapshot or RF event. `field_path` identifies nested object/list fields and
+`value_json` preserves each observed value without converting raw telemetry.
+Demo data is not loggable. The logger is local and read-only with respect to
+the Pi and FoxTelem.
+
 ## Demo fixtures and presentation
 
 The default mode is Demo / Fixture. The fixture selector still loads invented

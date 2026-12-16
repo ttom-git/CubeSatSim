@@ -13,6 +13,10 @@ h1{font-size:19px;margin:0;font-weight:650}
 .tools{display:flex;flex-wrap:wrap;gap:10px 16px;margin-left:auto;align-items:center;font-size:13px}
 input,select,button{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:4px 8px}
 input[type=number]{width:6.5em}button{cursor:pointer}button:hover{border-color:var(--ink)}
+.logging-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.logging-controls[hidden],button[hidden]{display:none}
+#log-status{color:var(--mute);max-width:38ch;overflow-wrap:anywhere}
+#log-status.recording{color:var(--ink);font-weight:700}
 nav{display:flex;flex-wrap:wrap;gap:2px;padding:0 20px;background:var(--panel);border-bottom:1px solid var(--line)}
 nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:10px 12px}
 nav button[aria-selected=true]{border-bottom-color:var(--ink);font-weight:650}
