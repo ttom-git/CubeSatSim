@@ -26,6 +26,7 @@ try:
         parse_i2c_devices,
         parse_serial_devices,
     )
+    from .csv_logging import CSVSessionLogger, LoggingError
     from .probe import CommandResult, run_remote_batch
 except ImportError:
     from foxdb import FoxDBReader
@@ -34,6 +35,7 @@ except ImportError:
         parse_i2c_devices,
         parse_serial_devices,
     )
+    from csv_logging import CSVSessionLogger, LoggingError
     from probe import CommandResult, run_remote_batch
 
 
@@ -43,6 +45,8 @@ DEFAULT_DASHBOARD = Path(__file__).resolve().parent / "dashboard"
 DEFAULT_TELEMETRY_LOG = "/home/pi/CubeSatSim/telem.txt"
 DEFAULT_KISS_PORT = 8203
 DEFAULT_FOXDB_DIR = Path.home() / "FoxTelem" / "FOXDB"
+DEFAULT_LOG_DIR = Path.home() / "CubeSatSim-HIL" / "logs"
+MAX_LOG_REQUEST_BYTES = 1_048_576
 I2C_CLIENT_RE = re.compile(r"(\d+)-([0-9a-fA-F]{4})")
 
 
@@ -398,8 +402,11 @@ def make_handler(
     kiss_port: int,
     rf_source: str = "kiss",
     foxdb_dir: Path = DEFAULT_FOXDB_DIR,
+    log_dir: Path = DEFAULT_LOG_DIR,
 ):
     root = dashboard_dir.resolve()
+    session_logger = CSVSessionLogger(log_dir)
+    rf_backend = f"rf-{rf_source}"
 
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "CubeSatSim-HIL/1"
@@ -421,7 +428,69 @@ def make_handler(
                 return
 
         def do_GET(self) -> None:
+            if urlsplit(self.path).path == "/api/hil/v1/log/status":
+                self._send_json(200, session_logger.status())
+                return
             self._serve_request()
+
+        def do_POST(self) -> None:
+            path = urlsplit(self.path).path
+            if path not in (
+                "/api/hil/v1/log/start",
+                "/api/hil/v1/log/append",
+                "/api/hil/v1/log/stop",
+            ):
+                self._send_json(404, {"error": "unknown logging endpoint"})
+                return
+            try:
+                body = self._read_json_body() if path != "/api/hil/v1/log/stop" else {}
+                if path == "/api/hil/v1/log/start":
+                    source_mode = body.get("source_mode")
+                    backend = "ssh" if source_mode == "ssh" else rf_backend
+                    result = session_logger.start(source_mode, backend)
+                elif path == "/api/hil/v1/log/append":
+                    source_mode = body.get("source_mode")
+                    event_type = body.get("event_type")
+                    record = body.get("record")
+                    if not isinstance(event_type, str) or not event_type:
+                        raise ValueError("event_type must be a non-empty string")
+                    if len(event_type) > 64:
+                        raise ValueError("event_type is too long")
+                    if not isinstance(record, dict):
+                        raise ValueError("record must be a JSON object")
+                    result = session_logger.append(source_mode, event_type, record)
+                else:
+                    result = session_logger.stop()
+                self._send_json(200, result)
+            except LoggingError as error:
+                self._send_json(409, {"error": str(error)})
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self._send_json(400, {"error": str(error)})
+            except OSError as error:
+                self._send_json(500, {"error": f"logging I/O failed: {error}"})
+
+        def _read_json_body(self) -> dict[str, Any]:
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError as error:
+                raise ValueError("invalid Content-Length") from error
+            if length <= 0 or length > MAX_LOG_REQUEST_BYTES:
+                raise ValueError(
+                    f"request body must be between 1 and {MAX_LOG_REQUEST_BYTES} bytes"
+                )
+            try:
+                body = json.loads(self.rfile.read(length))
+            except json.JSONDecodeError as error:
+                raise ValueError(f"invalid JSON body: {error}") from error
+            if not isinstance(body, dict):
+                raise ValueError("request body must be a JSON object")
+            return body
+
+        def _send_json(self, status_code: int, data: dict[str, Any]) -> None:
+            body = json.dumps(data, ensure_ascii=True).encode("utf-8")
+            self._send_bytes(
+                status_code, "application/json; charset=utf-8", body, "no-store"
+            )
 
         def do_HEAD(self) -> None:
             self._serve_request()
@@ -633,6 +702,12 @@ def main() -> int:
         default=DEFAULT_FOXDB_DIR,
         help=f"FoxTelem FOXDB directory (default: {DEFAULT_FOXDB_DIR})",
     )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        default=DEFAULT_LOG_DIR,
+        help=f"directory for dashboard CSV logs (default: {DEFAULT_LOG_DIR})",
+    )
     parser.add_argument("--dashboard-dir", type=Path, default=DEFAULT_DASHBOARD)
     args = parser.parse_args()
 
@@ -650,6 +725,7 @@ def main() -> int:
         args.kiss_port,
         args.rf_source,
         args.foxdb_dir,
+        args.log_dir,
     )
     server = ThreadingHTTPServer((args.bind, args.port), handler)
     print(

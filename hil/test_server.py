@@ -1,3 +1,4 @@
+import csv
 import json
 import tempfile
 import threading
@@ -7,7 +8,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from unittest.mock import Mock, patch
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from hil.probe import CommandResult
 from hil.server import (
@@ -227,6 +228,74 @@ class SSHCollectorTests(unittest.TestCase):
 
 
 class DashboardApiTests(unittest.TestCase):
+    def test_logging_api_writes_ssh_snapshots_to_field_oriented_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dashboard = root / "dashboard"
+            dashboard.mkdir()
+            log_dir = root / "logs"
+            handler = make_handler(
+                dashboard,
+                "unused",
+                "pi",
+                1,
+                "/unused",
+                "127.0.0.1",
+                8203,
+                log_dir=log_dir,
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever)
+            try:
+                thread.start()
+                base_url = f"http://127.0.0.1:{server.server_port}"
+
+                def post(path, payload):
+                    request = Request(
+                        f"{base_url}/api/hil/v1/log/{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(request) as response:
+                        return json.load(response)
+
+                started = post("start", {"source_mode": "ssh"})
+                appended = post(
+                    "append",
+                    {
+                        "source_mode": "ssh",
+                        "event_type": "ssh_snapshot",
+                        "record": {
+                            "ssh_ok": True,
+                            "components": {"i2c": {"buses": []}},
+                        },
+                    },
+                )
+                stopped = post("stop", {})
+                with urlopen(f"{base_url}/api/hil/v1/log/status") as response:
+                    final_status = json.load(response)
+
+                with Path(started["path"]).open(
+                    newline="", encoding="utf-8"
+                ) as source:
+                    rows = list(csv.DictReader(source))
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+        self.assertEqual(appended["events"], 1)
+        self.assertEqual(stopped["active"], False)
+        self.assertEqual(final_status["active"], False)
+        self.assertEqual(
+            {(row["field_path"], row["value_json"]) for row in rows},
+            {
+                ("ssh_ok", "true"),
+                ("components.i2c.buses", "[]"),
+            },
+        )
+
     def test_cancelled_http_response_does_not_raise_broken_pipe(self):
         with tempfile.TemporaryDirectory() as directory:
             handler_type = make_handler(

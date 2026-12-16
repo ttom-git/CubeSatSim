@@ -65,6 +65,26 @@ collection uses `BatchMode=yes`, so configure and verify non-interactive SSH
 from the PC first. The default Direwolf KISS port is 8203; use `--kiss-port`
 to match the active Direwolf configuration.
 
+### Logging live observations
+
+Select **SSH ONLY** or **RF ONLY**, then click **Start logging**. SSH mode
+collects and logs a new snapshot every five seconds while logging is active;
+**Ricarica** also records an immediate SSH snapshot. RF mode records each
+received Direwolf packet or FOXDB telemetry row, plus receiver status updates.
+Click **Stop logging** to flush and close the current file. Demo/fixture mode
+cannot be logged. Logging never writes to the Pi or to FoxTelem.
+
+The PC-side server writes one CSV per logging session to
+`~/CubeSatSim-HIL/logs/` by default. Change the directory with `--log-dir`.
+Each event is expanded into rows with `event_id` and `field_path` columns;
+`value_json` preserves the value and JSON type exactly as observed (for
+example a raw string remains quoted, and numeric or boolean values remain
+numeric or boolean). Array positions are included in paths, such as
+`fields[0].raw_value`. The logged time is UTC; source-provided timestamps are
+preserved as fields in the event. Only observations after logging starts are
+included. Switching source stops the current session, and leaving or closing
+the page attempts to stop it as well.
+
 The CubeSatSim runtime is not modified by the HIL dashboard. The SSH collector
 observes OS-level inventory and the existing `telem.txt` log; no active I2C
 scan or INA read is run. RF ONLY receives values already transmitted by the
