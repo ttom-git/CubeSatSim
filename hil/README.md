@@ -65,6 +65,41 @@ collection uses `BatchMode=yes`, so configure and verify non-interactive SSH
 from the PC first. The default Direwolf KISS port is 8203; use `--kiss-port`
 to match the active Direwolf configuration.
 
+### SSH key setup (SSH ONLY)
+
+The HIL collector runs SSH non-interactively (`BatchMode=yes`), so logging in
+manually with the Pi password does not by itself configure SSH mode. First test
+the same password-free connection the collector will use:
+
+```sh
+ssh -o BatchMode=yes pi@cubesatsim.local true
+```
+
+If it prints an error such as
+`Permission denied (publickey,password)`, install a public key on the Pi. Use
+an existing public key (the filename ends in `.pub`; substitute its path if it
+is not `id_ed25519.pub`):
+
+```sh
+ssh-copy-id -i ~/.ssh/id_ed25519.pub pi@cubesatsim.local
+```
+
+That command may ask for the Pi password once to install the public key. Never
+copy or share the matching private key, whose filename does not end in `.pub`.
+If the key is protected by a passphrase, load it into the SSH agent with
+`ssh-add ~/.ssh/id_ed25519` before starting the HIL server. Retry the
+`BatchMode` test; success produces no output and returns exit status `0`.
+
+Then start the dashboard/API from the repository root:
+
+```sh
+python3 hil/server.py --pi-host cubesatsim.local --pi-user pi
+```
+
+`--pi-host` takes only the hostname or IP address, not `pi@hostname`; the
+server combines it with `--pi-user` to form the SSH target. For a different
+Pi address, replace `cubesatsim.local` in both the test and server command.
+
 ### Logging live observations
 
 Select **SSH ONLY** or **RF ONLY**, then click **Start logging**. SSH mode
@@ -116,7 +151,8 @@ Pass the path to that `FOXDB` directory itself, for example:
 
 ```sh
 python3 hil/server.py --rf-source foxdb \
-  --foxdb-dir "$HOME/FoxTelem/FOXDB"
+  --foxdb-dir "$HOME/FoxTelem/FOXDB" \
+  --foxdb-profile "$HOME/FoxTelem/spacecraft/CubeSatSim_rttelemetry.csv"
 ```
 
 The default is `~/FoxTelem/FOXDB`; use the explicit option when FoxTelem stores
@@ -127,10 +163,12 @@ records when testing a live receive chain. The adapter only reads segmented
 `<base>_<reset>_<uptime>.log` files under FOXDB. It does not read the legacy
 `Fox1rtTelemetry.log`, issue commands to FoxTelem, or perform RF demodulation.
 
-For real-time (`RT`/`realTime`) records with a field count matching the
-checked-in FoxTelem 1.13i CubeSatSim FSK or PSK profile, the adapter uses that
-profile only to label fields by position. Values remain exact raw CSV strings:
-the dashboard explicitly marks them unconverted and does not display raw
-integers as engineering units. Other telemetry types/layouts retain positional
-`field_N` labels. FoxTelem's profile conversion curves are not applied by this
-reader. FUNcube remains unsupported by the RF dashboard.
+Use `--foxdb-profile` to import the `*_rttelemetry.csv` profile FoxTelem uses;
+repeat the option to load more layouts. The adapter matches profiles by message
+type and exact field count, and loads a sibling `CubeSatSim_conversion_curves.csv`
+when present. FOXDB type `1` is treated as real-time telemetry. The dashboard
+shows profile names and units, preserves every raw value, and applies supported
+polynomial conversion curves alongside the raw values. Other conversion types
+remain raw; unmatched or ambiguous layouts keep positional `field_N` labels.
+Without `--foxdb-profile`, the bundled FoxTelem 1.13i FSK and PSK profiles are
+used. FUNcube remains unsupported by the RF dashboard.
