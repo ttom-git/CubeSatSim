@@ -20,7 +20,7 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 
 try:
-    from .foxdb import FoxDBReader
+    from .foxdb import FoxDBError, FoxDBReader, load_profiles
     from .inventory import (
         parse_i2c_clients,
         parse_i2c_devices,
@@ -29,7 +29,7 @@ try:
     from .csv_logging import CSVSessionLogger, LoggingError
     from .probe import CommandResult, run_remote_batch
 except ImportError:
-    from foxdb import FoxDBReader
+    from foxdb import FoxDBError, FoxDBReader, load_profiles
     from inventory import (
         parse_i2c_clients,
         parse_i2c_devices,
@@ -403,6 +403,7 @@ def make_handler(
     rf_source: str = "kiss",
     foxdb_dir: Path = DEFAULT_FOXDB_DIR,
     log_dir: Path = DEFAULT_LOG_DIR,
+    foxdb_profiles: Optional[list[dict[str, Any]]] = None,
 ):
     root = dashboard_dir.resolve()
     session_logger = CSVSessionLogger(log_dir)
@@ -623,7 +624,7 @@ def make_handler(
             self.end_headers()
             self.wfile.write(b"retry: 5000\n\n")
             self.wfile.flush()
-            reader = FoxDBReader(foxdb_dir)
+            reader = FoxDBReader(foxdb_dir, foxdb_profiles)
             try:
                 self._write_sse(
                     "status",
@@ -703,6 +704,16 @@ def main() -> int:
         help=f"FoxTelem FOXDB directory (default: {DEFAULT_FOXDB_DIR})",
     )
     parser.add_argument(
+        "--foxdb-profile",
+        type=Path,
+        action="append",
+        default=None,
+        help=(
+            "FoxTelem telemetry profile CSV; repeat for additional layouts. "
+            "The sibling CubeSatSim_conversion_curves.csv is loaded when present."
+        ),
+    )
+    parser.add_argument(
         "--log-dir",
         type=Path,
         default=DEFAULT_LOG_DIR,
@@ -715,6 +726,12 @@ def main() -> int:
         parser.error(f"dashboard directory does not exist: {args.dashboard_dir}")
     if args.rf_source == "foxdb" and not args.foxdb_dir.is_dir():
         parser.error(f"FoxTelem FOXDB directory does not exist: {args.foxdb_dir}")
+    foxdb_profiles = None
+    if args.rf_source == "foxdb":
+        try:
+            foxdb_profiles = load_profiles(args.foxdb_profile)
+        except FoxDBError as error:
+            parser.error(str(error))
     handler = make_handler(
         args.dashboard_dir,
         args.pi_host,
@@ -726,6 +743,7 @@ def main() -> int:
         args.rf_source,
         args.foxdb_dir,
         args.log_dir,
+        foxdb_profiles,
     )
     server = ThreadingHTTPServer((args.bind, args.port), handler)
     print(

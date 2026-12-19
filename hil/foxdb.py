@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import csv
 import re
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 
 SEGMENT_RE = re.compile(r"^(?P<base>.+)_(?P<reset>\d+)_(?P<uptime>\d+)\.log$")
@@ -14,29 +15,146 @@ PROFILE_FILES = {
     "fsk": PROFILE_DIR / "CubeSatSim_rttelemetry.csv",
     "bpsk": PROFILE_DIR / "CubeSatSim_PSK_rttelemetry.csv",
 }
-RT_TYPES = {"rt", "realtime"}
+RT_TYPES = {"rt", "realtime", "1"}
+CURVE_COLUMNS = ("a", "bx", "cx^2", "dx^3", "ex^4", "fx^5")
 
 
 class FoxDBError(ValueError):
     """A FOXDB row does not match the documented CSV record structure."""
 
 
-def _read_profiles() -> dict[int, list[dict[str, str]]]:
-    profiles = {}
-    for path in PROFILE_FILES.values():
+def _normalize_type(value: str) -> str:
+    normalized = value.strip().lower()
+    return "rt" if normalized in RT_TYPES else normalized
+
+
+def _read_conversion_curves(path: Path) -> dict[str, tuple[float, ...]]:
+    if not path.is_file():
+        return {}
+
+    curves = {}
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        reader = csv.DictReader(source)
+        if not reader.fieldnames or not {"CurveName", *CURVE_COLUMNS}.issubset(
+            reader.fieldnames
+        ):
+            raise FoxDBError(f"invalid conversion-curve CSV: {path}")
+        for row in reader:
+            name = row.get("CurveName", "").strip()
+            if not name:
+                continue
+            try:
+                curves[name] = tuple(
+                    float(row.get(column, "") or 0) for column in CURVE_COLUMNS
+                )
+            except ValueError as error:
+                raise FoxDBError(
+                    f"invalid coefficients for conversion curve {name!r} in {path}"
+                ) from error
+    return curves
+
+
+def _read_profile(path: Path) -> dict[str, Any]:
+    path = Path(path)
+    try:
         with path.open(newline="", encoding="utf-8-sig") as source:
             rows = list(csv.DictReader(source))
-        if rows and all(
-            {"FIELD", "SHORT_NAME", "UNIT"}.issubset(row) for row in rows
-        ):
-            profiles[len(rows)] = rows
+    except OSError as error:
+        raise FoxDBError(f"cannot read FoxTelem profile {path}: {error}") from error
+
+    required = {"TYPE", "FIELD", "UNIT", "CONVERSION"}
+    if not rows or not required.issubset(rows[0]):
+        raise FoxDBError(f"invalid FoxTelem profile CSV: {path}")
+    profile_types = {_normalize_type(row.get("TYPE", "")) for row in rows}
+    if "" in profile_types or len(profile_types) != 1:
+        raise FoxDBError(f"profile must contain one message type: {path}")
+
+    curves = _read_conversion_curves(
+        path.with_name("CubeSatSim_conversion_curves.csv")
+    )
+    return {
+        "name": path.name,
+        "types": profile_types,
+        "fields": rows,
+        "curves": curves,
+    }
+
+
+def load_profiles(
+    profile_paths: Optional[Sequence[Path]] = None,
+) -> list[dict[str, Any]]:
+    """Load explicitly selected FoxTelem profiles, or the bundled defaults."""
+    paths = list(profile_paths) if profile_paths else list(PROFILE_FILES.values())
+    profiles = [_read_profile(Path(path)) for path in paths]
+    profile_keys = [
+        (next(iter(profile["types"])), len(profile["fields"])) for profile in profiles
+    ]
+    if len(profile_keys) != len(set(profile_keys)):
+        raise FoxDBError(
+            "multiple FoxTelem profiles have the same message type and field count"
+        )
     return profiles
 
 
-PROFILES = _read_profiles()
+DEFAULT_PROFILES = load_profiles()
 
 
-def parse_foxdb_row(line: str) -> dict[str, Any]:
+def _convert_value(
+    raw_value: str,
+    profile_field: dict[str, str],
+    curves: dict[str, tuple[float, ...]],
+) -> Optional[str]:
+    conversion = profile_field.get("CONVERSION", "").strip()
+    if not conversion:
+        return None
+
+    parts = conversion.split("|", 1)
+    curve = curves.get(parts[0])
+    if curve is None:
+        return None
+    try:
+        value = float(raw_value)
+    except ValueError:
+        return None
+
+    converted = sum(
+        coefficient * value**power for power, coefficient in enumerate(curve)
+    )
+    if len(parts) == 2 and parts[1].strip().upper() == "FLOAT2":
+        return f"{converted:.2f}"
+    if len(parts) == 2 and parts[1].strip().upper() == "INT":
+        return f"{converted:.0f}"
+    return f"{converted:g}"
+
+
+def _match_profile(
+    telemetry_type: str,
+    values: list[str],
+    profiles: Sequence[dict[str, Any]],
+) -> tuple[Optional[dict[str, Any]], list[str], Optional[str]]:
+    message_type = _normalize_type(telemetry_type)
+    candidates = []
+    for profile in profiles:
+        if message_type not in profile["types"]:
+            continue
+        field_count = len(profile["fields"])
+        if len(values) == field_count:
+            candidates.append((profile, values, None))
+        elif (
+            len(values) == field_count + 1
+            and values[0].strip().upper() in {"FSK", "BPSK", "PSK"}
+        ):
+            candidates.append((profile, values[1:], values[0]))
+
+    if len(candidates) == 1:
+        profile, matched_values, mode = candidates[0]
+        return profile, matched_values, mode
+    return None, values, None
+
+
+def parse_foxdb_row(
+    line: str, profiles: Optional[Sequence[dict[str, Any]]] = None
+) -> dict[str, Any]:
     """Parse one FOXDB CSV row, retaining field values exactly as saved."""
     try:
         columns = next(csv.reader([line], strict=True))
@@ -47,29 +165,29 @@ def parse_foxdb_row(line: str) -> dict[str, Any]:
 
     report_date, fox_id, reset_count, uptime, telemetry_type = columns[:5]
     values = columns[5:]
-    mode: Optional[str] = None
-
-    profile_rows = None
-    if telemetry_type.strip().lower() in RT_TYPES:
-        profile_rows = PROFILES.get(len(values))
-        if profile_rows is None and len(values) > 1:
-            possible_profile = PROFILES.get(len(values) - 1)
-            if possible_profile:
-                mode = values[0]
-                values = values[1:]
-                profile_rows = possible_profile
+    selected_profiles = DEFAULT_PROFILES if profiles is None else profiles
+    profile, values, mode = _match_profile(
+        telemetry_type, values, selected_profiles
+    )
 
     fields = []
     for index, value in enumerate(values):
-        profile = profile_rows[index] if profile_rows else {}
-        fields.append(
-            {
-                "index": index,
-                "field": profile.get("FIELD", f"field_{index}"),
-                "short_name": profile.get("SHORT_NAME", ""),
-                "raw_value": value,
-            }
-        )
+        profile_field = profile["fields"][index] if profile else {}
+        field = {
+            "index": index,
+            "field": profile_field.get("FIELD", f"field_{index}"),
+            "short_name": profile_field.get("SHORT_NAME", ""),
+            "raw_value": value,
+        }
+        if profile:
+            field["unit"] = profile_field.get("UNIT", "")
+            field["description"] = profile_field.get("DESCRIPTION", "")
+            converted_value = _convert_value(
+                value, profile_field, profile["curves"]
+            )
+            if converted_value is not None:
+                field["converted_value"] = converted_value
+        fields.append(field)
 
     return {
         "transport": "foxtelem-foxdb",
@@ -79,14 +197,12 @@ def parse_foxdb_row(line: str) -> dict[str, Any]:
         "uptime": uptime,
         "telemetry_type": telemetry_type,
         "mode": mode,
-        "layout_profile": (
-            "CubeSatSim_rttelemetry.csv"
-            if profile_rows and len(values) == 48
-            else "CubeSatSim_PSK_rttelemetry.csv"
-            if profile_rows and len(values) == 62
-            else None
+        "layout_profile": profile["name"] if profile else None,
+        "value_format": (
+            "raw_with_profile_conversions"
+            if any("converted_value" in field for field in fields)
+            else "raw_unconverted"
         ),
-        "value_format": "raw_unconverted",
         "fields": fields,
     }
 
@@ -121,11 +237,35 @@ def _last_complete_line(path: Path) -> tuple[Optional[bytes], int]:
         return source.read(line_end - line_start).rstrip(b"\r"), complete_end
 
 
+def _record_key(raw_line: bytes) -> Optional[tuple[datetime, int, int]]:
+    try:
+        columns = next(csv.reader([raw_line.decode("utf-8")], strict=True))
+        if len(columns) < 5:
+            return None
+        report_date, _, reset_count, uptime = columns[:4]
+        try:
+            timestamp = datetime.strptime(report_date, "%Y%m%d%H%M%S")
+        except ValueError:
+            timestamp = datetime.fromisoformat(report_date.replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        else:
+            timestamp = timestamp.astimezone(timezone.utc)
+        return timestamp, int(reset_count), int(uptime)
+    except (csv.Error, UnicodeDecodeError, ValueError):
+        return None
+
+
 class FoxDBReader:
     """Poll FOXDB segments without writing to or locking FoxTelem's files."""
 
-    def __init__(self, directory: Path | str) -> None:
+    def __init__(
+        self,
+        directory: Path | str,
+        profiles: Optional[Sequence[dict[str, Any]]] = None,
+    ) -> None:
         self.directory = Path(directory)
+        self.profiles = DEFAULT_PROFILES if profiles is None else profiles
         self._offsets: dict[Path, int] = {}
         self._started = False
         self.errors: list[str] = []
@@ -149,20 +289,25 @@ class FoxDBReader:
 
         def add_row(raw_line: bytes) -> None:
             try:
-                rows.append(parse_foxdb_row(raw_line.decode("utf-8")))
+                rows.append(
+                    parse_foxdb_row(raw_line.decode("utf-8"), self.profiles)
+                )
             except (FoxDBError, UnicodeDecodeError) as error:
                 self.errors.append(str(error))
 
         if not self._started:
             self._started = True
-            for path, _, _ in segments[:-1]:
-                self._offsets[path] = path.stat().st_size
-            if segments:
-                latest = segments[-1][0]
-                line, offset = _last_complete_line(latest)
-                self._offsets[latest] = offset
-                if line:
-                    add_row(line)
+            latest_line = None
+            latest_key = None
+            for path, _, _ in segments:
+                line, offset = _last_complete_line(path)
+                self._offsets[path] = offset
+                key = _record_key(line) if line else None
+                if key is not None and (latest_key is None or key > latest_key):
+                    latest_line = line
+                    latest_key = key
+            if latest_line:
+                add_row(latest_line)
 
         for path, _, _ in segments:
             size = path.stat().st_size

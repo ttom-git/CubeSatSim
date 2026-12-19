@@ -7,11 +7,17 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.request import urlopen
 
-from hil.foxdb import FoxDBError, FoxDBReader, parse_foxdb_row
+from hil.foxdb import FoxDBError, FoxDBReader, load_profiles, parse_foxdb_row
 from hil.server import make_handler
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "foxdb" / "CubeSatSim_12_345.log"
+PROFILE_46 = (
+    Path(__file__).parent.parent
+    / "spacecraft"
+    / "FoxTelem_1.09m"
+    / "CubeSatSim_rttelemetry.csv"
+)
 
 
 class FoxDBRowTests(unittest.TestCase):
@@ -20,9 +26,10 @@ class FoxDBRowTests(unittest.TestCase):
 
         self.assertEqual(row["fox_id"], "50")
         self.assertEqual(row["layout_profile"], "CubeSatSim_rttelemetry.csv")
-        self.assertEqual(row["value_format"], "raw_unconverted")
+        self.assertEqual(row["value_format"], "raw_with_profile_conversions")
         self.assertEqual(row["fields"][2]["field"], "BATT_V")
         self.assertEqual(row["fields"][2]["raw_value"], "2")
+        self.assertEqual(row["fields"][2]["converted_value"], "0.02")
         self.assertNotIn("voltage_v", row["fields"][2])
 
     def test_optional_mode_and_unknown_layout_are_preserved(self):
@@ -39,12 +46,48 @@ class FoxDBRowTests(unittest.TestCase):
         self.assertEqual(unknown["fields"][1]["field"], "field_1")
         self.assertEqual(unknown["fields"][1]["raw_value"], "42")
 
+    def test_imported_profile_maps_numeric_rt_type_and_converts_without_losing_raw(self):
+        values = [str(index) for index in range(46)]
+        values[2] = "89"
+        row = parse_foxdb_row(
+            ",".join(["date", "7", "62", "1653", "1", *values]),
+            load_profiles([PROFILE_46]),
+        )
+
+        self.assertEqual(row["layout_profile"], "CubeSatSim_rttelemetry.csv")
+        self.assertEqual(row["fields"][2]["field"], "BATT_V")
+        self.assertEqual(row["fields"][2]["unit"], "V")
+        self.assertEqual(row["fields"][2]["raw_value"], "89")
+        self.assertEqual(row["fields"][2]["converted_value"], "0.89")
+
     def test_rejects_rows_without_required_metadata(self):
         with self.assertRaises(FoxDBError):
             parse_foxdb_row("date,50,1")
 
 
 class FoxDBReaderTests(unittest.TestCase):
+    def test_initial_record_uses_latest_report_date_across_segments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            values = ",".join(str(index) for index in range(46))
+            older = "20261106165253,7,30,102,2," + values + "\n"
+            newer = "20261217172251,7,62,1708,1," + values + "\n"
+            (root / "FOX7maxtelemetry_28_102.log").write_text(
+                older, encoding="utf-8"
+            )
+            (root / "FOX7rttelemetry_28_35.log").write_text(
+                newer, encoding="utf-8"
+            )
+            reader = FoxDBReader(root, load_profiles([PROFILE_46]))
+
+            rows = reader.read_new()
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["report_date"], "20261217172251")
+            self.assertEqual(rows[0]["telemetry_type"], "1")
+            self.assertEqual(rows[0]["layout_profile"], "CubeSatSim_rttelemetry.csv")
+            self.assertEqual(reader.read_new(), [])
+
     def test_tails_latest_record_and_reads_only_complete_appends(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -150,7 +193,9 @@ class FoxDBEndpointTests(unittest.TestCase):
 
         record = json.loads(event_data)
         self.assertEqual(record["transport"], "foxtelem-foxdb")
-        self.assertEqual(record["value_format"], "raw_unconverted")
+        self.assertEqual(
+            record["value_format"], "raw_with_profile_conversions"
+        )
         self.assertEqual(record["fields"][2]["raw_value"], "2")
 
 

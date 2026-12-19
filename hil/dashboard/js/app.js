@@ -193,10 +193,10 @@ const rfTelemetry = telemetry => {
 
 const foxdbFields = packet => {
   const rows = (packet.fields ?? []).map(field =>
-    `<tr><td>${show(field.index)}</td><th scope="row">${esc(field.field ?? '')}${field.short_name ? ` <small>(${esc(field.short_name)})</small>` : ''}</th><td class="mono">${show(field.raw_value)}</td></tr>`
+    `<tr><td>${show(field.index)}</td><th scope="row">${esc(field.field ?? '')}${field.short_name ? ` <small>(${esc(field.short_name)})</small>` : ''}</th><td class="mono">${show(field.raw_value)}</td><td>${field.converted_value === undefined ? absent('non convertito') : `${show(field.converted_value)} ${show(field.unit)}`}</td></tr>`
   );
   return `<details><summary>${esc(packet.value_format ?? 'raw_unconverted')} — ${rows.length} fields</summary>` +
-    table('FOXDB decoded values (raw strings; no engineering conversion applied)', ['Index', 'FoxTelem profile field', 'Raw value'], rows) +
+    table('FOXDB fields (raw value preserved; profile conversion when available)', ['Index', 'FoxTelem profile field', 'Raw value', 'Converted value / unit'], rows) +
     `<p>Profile layout: ${show(packet.layout_profile)}</p></details>`;
 };
 
@@ -212,7 +212,7 @@ V.rf = state => {
     <p>Stato ricevitore: ${status(state.rfStatus.status)}${rfError ? `<br>Dettaglio: ${show(rfError)}` : ''}</p>
     <p>${state.rfEvents.length} record ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell’esito radio.</p>` +
     (foxdb
-      ? `<p class="note">Sorgente locale in sola lettura. I valori sono stringhe raw salvate da FoxTelem: il profilo identifica i campi per posizione, ma qui non vengono applicate conversioni.</p>` +
+      ? `<p class="note">Sorgente locale in sola lettura. I valori raw salvati da FoxTelem restano sempre visibili; etichette, unità e conversioni sono mostrate quando il profilo importato corrisponde al tipo e al numero di campi. Conversioni non supportate restano raw.</p>` +
         table('Record FoxTelem FOXDB', ['Data report', 'Fox ID', 'Reset', 'Uptime', 'Tipo', 'Mode', 'Campi'], rows)
       : table('Frame AX.25 ricevuti', ['Ora', 'Destinazione', 'Sorgente', 'Decodifica header', 'Telemetria CubeSatSim', 'Informazione', 'Frame grezzo'], rows));
 };

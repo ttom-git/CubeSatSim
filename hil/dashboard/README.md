@@ -6,18 +6,22 @@ packet reception.
 
 ## Run on the control PC
 
-First configure key/agent-based SSH to the Pi and verify it works without a
-password prompt:
+For key setup and troubleshooting (`Permission denied` with `BatchMode=yes`),
+see the [SSH key setup guide](../README.md#ssh-key-setup). Verify access
+without a password prompt:
 
 ```sh
-ssh -o BatchMode=yes pi@<PI-IP> true
+ssh -o BatchMode=yes pi@cubesatsim.local true
 ```
 
 Start the dashboard/API from the repository root:
 
 ```sh
-python3 hil/server.py --pi-host <PI-IP> --pi-user pi
+python3 hil/server.py --pi-host cubesatsim.local --pi-user pi
 ```
+
+`--pi-host` is only the hostname or IP (do not include `pi@`); the user is
+provided separately with `--pi-user`.
 
 Open `http://127.0.0.1:8081/HIL-testing/` and select **SSH ONLY** or **RF ONLY**
 in the header. The server binds to loopback by default.
@@ -60,7 +64,9 @@ backend path is the `FOXDB` subdirectory of that location, not the FoxTelem
 installation directory. For example, with FoxTelem data in `~/FoxTelem`, run:
 
 ```sh
-python3 hil/server.py --rf-source foxdb --foxdb-dir "$HOME/FoxTelem/FOXDB"
+python3 hil/server.py --rf-source foxdb \
+  --foxdb-dir "$HOME/FoxTelem/FOXDB" \
+  --foxdb-profile "$HOME/FoxTelem/spacecraft/CubeSatSim_rttelemetry.csv"
 ```
 
 `--rf-source` defaults to `kiss`; `--foxdb-dir` defaults to
@@ -71,12 +77,13 @@ This read-only adapter polls segmented `<base>_<reset>_<uptime>.log` records
 inside FOXDB. It does not use `Fox1rtTelemetry.log`, control FoxTelem, or
 demodulate FSK/BPSK itself.
 
-When a real-time row's field count matches a checked-in CubeSatSim 1.13i FSK
-or PSK profile, the profile supplies positional field names only. FOXDB values
-are kept as raw strings and displayed as **unconverted**; no engineering units
-or profile conversion curves are applied. Unknown layouts use `field_N`
-labels. This prevents encoded/raw integers from being mistaken for physical
-measurements.
+Use `--foxdb-profile` to import the active FoxTelem `*_rttelemetry.csv` profile;
+repeat it for additional layouts. HIL matches by message type and field count
+and reads a sibling `CubeSatSim_conversion_curves.csv` when present. The page
+shows field names and units, always retains the raw value, and displays a
+converted value when its polynomial curve is supported. Other conversions and
+unmatched layouts remain raw (`field_N` labels). Without an imported profile,
+the bundled FoxTelem 1.13i FSK and PSK profiles are used.
 
 `GET /api/hil/v1/ssh/snapshot` provides the SSH snapshot;
 `GET /api/hil/v1/rf/stream` provides server-sent events from the selected RF
