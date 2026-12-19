@@ -172,3 +172,10 @@ polynomial conversion curves alongside the raw values. Other conversion types
 remain raw; unmatched or ambiguous layouts keep positional `field_N` labels.
 Without `--foxdb-profile`, the bundled FoxTelem 1.13i FSK and PSK profiles are
 used. FUNcube remains unsupported by the RF dashboard.
+
+The FoxTelem RF page also has a browser file picker for importing profile CSVs
+at runtime. Select one or more profile files and, if available, the matching
+`CubeSatSim_conversion_curves.csv`; the selected set replaces the active profile
+set until the server restarts. Files are read in memory and are not written to
+the server filesystem. This requires no compile-time schema change and leaves
+raw FOXDB values intact.

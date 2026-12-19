@@ -84,6 +84,13 @@ shows field names and units, always retains the raw value, and displays a
 converted value when its polynomial curve is supported. Other conversions and
 unmatched layouts remain raw (`field_N` labels). Without an imported profile,
 the bundled FoxTelem 1.13i FSK and PSK profiles are used.
+The FoxTelem RF page can import profile CSVs using its file picker. Select the
+profile(s) and optional `CubeSatSim_conversion_curves.csv`; this replaces the
+active profile set until the server restarts. The files are read in memory,
+not saved to disk, and raw values remain available.
+In RF mode, **Overview** shows the latest record's profile fields with converted
+values and units where available; use **Ricezione RF** or **Raw JSON** to inspect
+the preserved raw values.
 
 `GET /api/hil/v1/ssh/snapshot` provides the SSH snapshot;
 `GET /api/hil/v1/rf/stream` provides server-sent events from the selected RF

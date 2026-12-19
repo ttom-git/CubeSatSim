@@ -24,6 +24,12 @@
       <button id="log-stop" type="button" hidden>Stop logging</button>
       <span id="log-status" role="status">Logging off</span>
     </div>
+    <div id="foxdb-profile-controls" class="profile-controls" hidden>
+      <label for="foxdb-profile-files">FoxTelem CSV profiles / curves</label>
+      <input id="foxdb-profile-files" type="file" accept=".csv,text/csv" multiple>
+      <button id="foxdb-profile-import" type="button" disabled>Import</button>
+      <span id="foxdb-profile-status" role="status"></span>
+    </div>
   </div>
 </header>
 <nav id="tabs" role="tablist" aria-label="Sezioni"></nav>

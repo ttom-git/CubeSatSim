@@ -5,9 +5,15 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
-from hil.foxdb import FoxDBError, FoxDBReader, load_profiles, parse_foxdb_row
+from hil.foxdb import (
+    FoxDBError,
+    FoxDBReader,
+    load_profiles,
+    load_profiles_from_uploads,
+    parse_foxdb_row,
+)
 from hil.server import make_handler
 
 
@@ -59,6 +65,33 @@ class FoxDBRowTests(unittest.TestCase):
         self.assertEqual(row["fields"][2]["unit"], "V")
         self.assertEqual(row["fields"][2]["raw_value"], "89")
         self.assertEqual(row["fields"][2]["converted_value"], "0.89")
+
+    def test_browser_upload_loads_profile_with_optional_conversion_curves(self):
+        curves_path = PROFILE_46.with_name("CubeSatSim_conversion_curves.csv")
+        profiles = load_profiles_from_uploads(
+            [
+                (PROFILE_46.name, PROFILE_46.read_text(encoding="utf-8")),
+                (curves_path.name, curves_path.read_text(encoding="utf-8")),
+            ]
+        )
+        values = [str(index) for index in range(46)]
+        values[2] = "89"
+        row = parse_foxdb_row(
+            ",".join(["date", "7", "62", "1653", "1", *values]), profiles
+        )
+
+        self.assertEqual(row["layout_profile"], PROFILE_46.name)
+        self.assertEqual(row["fields"][2]["raw_value"], "89")
+        self.assertEqual(row["fields"][2]["converted_value"], "0.89")
+
+    def test_browser_upload_rejects_duplicate_layouts_and_path_names(self):
+        content = PROFILE_46.read_text(encoding="utf-8")
+        with self.assertRaises(FoxDBError):
+            load_profiles_from_uploads(
+                [("first.csv", content), ("second.csv", content)]
+            )
+        with self.assertRaises(FoxDBError):
+            load_profiles_from_uploads([("../profile.csv", content)])
 
     def test_rejects_rows_without_required_metadata(self):
         with self.assertRaises(FoxDBError):
@@ -156,6 +189,74 @@ class FoxDBReaderTests(unittest.TestCase):
 
 
 class FoxDBEndpointTests(unittest.TestCase):
+    def test_profile_upload_replaces_profiles_for_new_rf_stream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dashboard = root / "dashboard"
+            dashboard.mkdir()
+            foxdb = root / "FOXDB"
+            foxdb.mkdir()
+            values = [str(index) for index in range(46)]
+            values[2] = "89"
+            (foxdb / "FOX7rttelemetry_28_35.log").write_text(
+                "20261217172251,7,62,1708,1," + ",".join(values) + "\n",
+                encoding="utf-8",
+            )
+            curves_path = PROFILE_46.with_name("CubeSatSim_conversion_curves.csv")
+            uploads = [
+                {
+                    "name": PROFILE_46.name,
+                    "content": PROFILE_46.read_text(encoding="utf-8"),
+                },
+                {
+                    "name": curves_path.name,
+                    "content": curves_path.read_text(encoding="utf-8"),
+                },
+            ]
+            handler = make_handler(
+                dashboard,
+                "unused",
+                "pi",
+                1,
+                "/unused",
+                "127.0.0.1",
+                8203,
+                "foxdb",
+                foxdb,
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever)
+            try:
+                thread.start()
+                base_url = f"http://127.0.0.1:{server.server_port}"
+                request = Request(
+                    f"{base_url}/api/hil/v1/foxdb/profiles/import",
+                    data=json.dumps({"files": uploads}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(request, timeout=5) as response:
+                    imported = json.load(response)
+                with urlopen(
+                    f"{base_url}/api/hil/v1/rf/stream", timeout=5
+                ) as response:
+                    while (
+                        response.readline().decode("utf-8").rstrip()
+                        != "event: packet"
+                    ):
+                        pass
+                    event_data = response.readline().decode("utf-8").strip()[6:]
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+        record = json.loads(event_data)
+        self.assertEqual(imported["profiles"][0]["field_count"], 46)
+        self.assertEqual(record["layout_profile"], PROFILE_46.name)
+        self.assertEqual(record["fields"][2]["raw_value"], "89")
+        self.assertEqual(record["fields"][2]["converted_value"], "0.89")
+
     def test_rf_stream_emits_read_only_foxdb_records(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,64 +29,78 @@ def _normalize_type(value: str) -> str:
     return "rt" if normalized in RT_TYPES else normalized
 
 
-def _read_conversion_curves(path: Path) -> dict[str, tuple[float, ...]]:
-    if not path.is_file():
-        return {}
-
+def _parse_conversion_curves(
+    content: str, source_name: str
+) -> dict[str, tuple[float, ...]]:
     curves = {}
-    with path.open(newline="", encoding="utf-8-sig") as source:
-        reader = csv.DictReader(source)
-        if not reader.fieldnames or not {"CurveName", *CURVE_COLUMNS}.issubset(
-            reader.fieldnames
-        ):
-            raise FoxDBError(f"invalid conversion-curve CSV: {path}")
-        for row in reader:
-            name = row.get("CurveName", "").strip()
-            if not name:
-                continue
-            try:
-                curves[name] = tuple(
-                    float(row.get(column, "") or 0) for column in CURVE_COLUMNS
-                )
-            except ValueError as error:
-                raise FoxDBError(
-                    f"invalid coefficients for conversion curve {name!r} in {path}"
-                ) from error
+    reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff")))
+    if not reader.fieldnames or not {"CurveName", *CURVE_COLUMNS}.issubset(
+        reader.fieldnames
+    ):
+        raise FoxDBError(f"invalid conversion-curve CSV: {source_name}")
+    for row in reader:
+        name = (row.get("CurveName") or "").strip()
+        if not name:
+            continue
+        try:
+            curves[name] = tuple(
+                float(row.get(column, "") or 0) for column in CURVE_COLUMNS
+            )
+        except ValueError as error:
+            raise FoxDBError(
+                f"invalid coefficients for conversion curve {name!r} "
+                f"in {source_name}"
+            ) from error
     return curves
 
 
-def _read_profile(path: Path) -> dict[str, Any]:
-    path = Path(path)
+def _parse_profile(
+    name: str, content: str, conversion_curves: Optional[str] = None
+) -> dict[str, Any]:
+    reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff")))
     try:
-        with path.open(newline="", encoding="utf-8-sig") as source:
-            rows = list(csv.DictReader(source))
-    except OSError as error:
-        raise FoxDBError(f"cannot read FoxTelem profile {path}: {error}") from error
+        rows = list(reader)
+    except csv.Error as error:
+        raise FoxDBError(f"invalid FoxTelem profile CSV {name}: {error}") from error
 
     required = {"TYPE", "FIELD", "UNIT", "CONVERSION"}
     if not rows or not required.issubset(rows[0]):
-        raise FoxDBError(f"invalid FoxTelem profile CSV: {path}")
-    profile_types = {_normalize_type(row.get("TYPE", "")) for row in rows}
+        raise FoxDBError(f"invalid FoxTelem profile CSV: {name}")
+    profile_types = {_normalize_type(row.get("TYPE") or "") for row in rows}
     if "" in profile_types or len(profile_types) != 1:
-        raise FoxDBError(f"profile must contain one message type: {path}")
+        raise FoxDBError(f"profile must contain one message type: {name}")
 
-    curves = _read_conversion_curves(
-        path.with_name("CubeSatSim_conversion_curves.csv")
+    curves = (
+        _parse_conversion_curves(
+            conversion_curves, "CubeSatSim_conversion_curves.csv"
+        )
+        if conversion_curves is not None
+        else {}
     )
     return {
-        "name": path.name,
+        "name": name,
         "types": profile_types,
         "fields": rows,
         "curves": curves,
     }
 
 
-def load_profiles(
-    profile_paths: Optional[Sequence[Path]] = None,
-) -> list[dict[str, Any]]:
-    """Load explicitly selected FoxTelem profiles, or the bundled defaults."""
-    paths = list(profile_paths) if profile_paths else list(PROFILE_FILES.values())
-    profiles = [_read_profile(Path(path)) for path in paths]
+def _read_profile(path: Path) -> dict[str, Any]:
+    path = Path(path)
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+        curves_path = path.with_name("CubeSatSim_conversion_curves.csv")
+        curves = (
+            curves_path.read_text(encoding="utf-8-sig")
+            if curves_path.is_file()
+            else None
+        )
+    except OSError as error:
+        raise FoxDBError(f"cannot read FoxTelem profile {path}: {error}") from error
+    return _parse_profile(path.name, content, curves)
+
+
+def _validate_profiles(profiles: list[dict[str, Any]]) -> list[dict[str, Any]]:
     profile_keys = [
         (next(iter(profile["types"])), len(profile["fields"])) for profile in profiles
     ]
@@ -94,6 +109,41 @@ def load_profiles(
             "multiple FoxTelem profiles have the same message type and field count"
         )
     return profiles
+
+
+def load_profiles(
+    profile_paths: Optional[Sequence[Path]] = None,
+) -> list[dict[str, Any]]:
+    """Load explicitly selected FoxTelem profiles, or the bundled defaults."""
+    paths = list(profile_paths) if profile_paths else list(PROFILE_FILES.values())
+    return _validate_profiles([_read_profile(Path(path)) for path in paths])
+
+
+def load_profiles_from_uploads(
+    files: Sequence[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """Load FoxTelem profiles and optional conversion curves from browser uploads."""
+    contents = {}
+    for name, content in files:
+        if (
+            not name
+            or "/" in name
+            or "\\" in name
+            or not name.lower().endswith(".csv")
+        ):
+            raise FoxDBError(f"invalid uploaded CSV filename: {name!r}")
+        if name in contents:
+            raise FoxDBError(f"duplicate uploaded filename: {name}")
+        contents[name] = content
+
+    curves = contents.pop("CubeSatSim_conversion_curves.csv", None)
+    if not contents:
+        raise FoxDBError("select at least one FoxTelem profile CSV")
+    profiles = [
+        _parse_profile(name, content, curves)
+        for name, content in contents.items()
+    ]
+    return _validate_profiles(profiles)
 
 
 DEFAULT_PROFILES = load_profiles()

@@ -6,7 +6,7 @@ const source = createSource();
 const S = {
   snap: null,
   err: null,
-  tab: source.kind === 'rf' ? 'rf' : 'overview',
+  tab: 'overview',
   fixture: 'demo',
   rfEvents: [],
   rfStatus: { status: 'not_connected' },
@@ -16,7 +16,7 @@ let stopRf = null;
 let sshPollTimer = null;
 let sshLoadInFlight = false;
 const TABS = [['overview', 'Overview'], ['power', 'INA / Power'], ['payload', 'Pico / UART'], ['i2c', 'I²C e Unknown'], ['diag', 'Servizi e diagnostica'], ['json', 'Raw JSON']];
-const RF_TABS = [['rf', 'Ricezione RF'], ['json', 'Raw JSON']];
+const RF_TABS = [['overview', 'Overview'], ['rf', 'Ricezione RF'], ['json', 'Raw JSON']];
 const visibleTabs = () => source.kind === 'rf' ? RF_TABS : TABS;
 
 async function loggingRequest(path, body) {
@@ -48,6 +48,12 @@ function renderLoggingControls() {
   } else {
     $('log-status').textContent = 'Logging off';
   }
+}
+
+function renderFoxDBProfileControls() {
+  $('foxdb-profile-controls').hidden = !(
+    source.kind === 'rf' && S.rfStatus.receiver === 'FoxTelem FOXDB'
+  );
 }
 
 async function appendLogRecord(eventType, record) {
@@ -217,6 +223,40 @@ V.rf = state => {
       : table('Frame AX.25 ricevuti', ['Ora', 'Destinazione', 'Sorgente', 'Decodifica header', 'Telemetria CubeSatSim', 'Informazione', 'Frame grezzo'], rows));
 };
 
+V.rfOverview = state => {
+  const packet = state.rfEvents[state.rfEvents.length - 1];
+  if (!packet) {
+    return `<h2>Overview — telemetria RF</h2><p>${absent('in attesa del primo record RF')}</p>`;
+  }
+  if (packet.transport === 'foxtelem-foxdb') {
+    const rows = (packet.fields ?? []).map(field => {
+      const value = field.converted_value === undefined
+        ? `${show(field.raw_value)} <small>(raw; conversione non disponibile)</small>`
+        : `<strong>${show(field.converted_value)}</strong>`;
+      return `<tr><th scope="row">${esc(field.field ?? `field_${field.index}`)}</th><td>${value}</td><td>${field.unit ? esc(field.unit) : '—'}</td></tr>`;
+    });
+    return `<h2>Overview — ultimo record FoxTelem</h2>` +
+      `${kv([
+        ['Report', show(packet.report_date)],
+        ['Reset', show(packet.reset_count)],
+        ['Uptime', show(packet.uptime)],
+        ['Tipo', show(packet.telemetry_type)],
+        ['Profilo', show(packet.layout_profile)],
+      ])}` +
+      `<p class="note">Valori convertiti secondo il profilo FoxTelem quando disponibile; in caso contrario viene mostrato il raw. I raw originali sono sempre disponibili in Ricezione RF e Raw JSON.</p>` +
+      table('Valori telemetrici', ['Campo', 'Valore', 'Unità'], rows);
+  }
+  return `<h2>Overview — ultimo frame AX.25</h2>` +
+    `${kv([
+      ['Ricevuto', show(packet.received_at)],
+      ['Destinazione', show(packet.destination)],
+      ['Sorgente', show(packet.source)],
+      ['Decodifica header', show(packet.decode_status)],
+    ])}` +
+    `<h3>Telemetria CubeSatSim</h3>${rfTelemetry(packet.telemetry)}` +
+    `<h3>Informazione</h3>${pre(packet.information_text)}`;
+};
+
 // ---------- shell
 function render() {
   const badge = source.kind === 'ssh' ? 'SSH ONLY' : source.kind === 'rf' ? 'RF ONLY' : 'DEMO / FIXTURE: dati NON live';
@@ -235,13 +275,14 @@ function render() {
   $('view').innerHTML = S.err
     ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>`
     : source.kind === 'rf'
-      ? S.tab === 'json' ? V.json(S.snap) : V.rf(S)
+      ? S.tab === 'json' ? V.json(S.snap) : S.tab === 'rf' ? V.rf(S) : V.rfOverview(S)
       : S.snap ? V[S.tab](S.snap) : '…';
   if (S.tab === 'json' && S.snap) {
     $('copy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S.snap, null, 2)); $('copied').textContent = 'Copiato.'; } catch (e) { $('copied').textContent = 'Copia non riuscita: ' + e.message; } };
     $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.snap, null, 2)], { type: 'application/json' })); a.download = 'snapshot.json'; a.click(); };
   }
   renderLoggingControls();
+  renderFoxDBProfileControls();
 }
 async function load() {
   if (stopRf) {
@@ -347,6 +388,41 @@ $('log-stop').onclick = async () => {
     S.logging.error = error.message;
   }
   renderLoggingControls();
+};
+$('foxdb-profile-files').onchange = () => {
+  const files = $('foxdb-profile-files').files;
+  $('foxdb-profile-import').disabled = !files?.length;
+  $('foxdb-profile-status').textContent = '';
+};
+$('foxdb-profile-import').onclick = async () => {
+  const files = Array.from($('foxdb-profile-files').files ?? []);
+  if (!files.length) return;
+  const button = $('foxdb-profile-import');
+  button.disabled = true;
+  $('foxdb-profile-status').textContent = 'Importing profiles…';
+  try {
+    const uploads = await Promise.all(files.map(async file => ({
+      name: file.name,
+      content: await file.text(),
+    })));
+    const response = await fetch('/api/hil/v1/foxdb/profiles/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: uploads }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? `HTTP ${response.status}`);
+    const profileText = result.profiles
+      .map(profile => `${profile.name} (${profile.field_count} fields)`)
+      .join(', ');
+    $('foxdb-profile-status').textContent = `Imported: ${profileText}. Refreshing RF stream…`;
+    $('foxdb-profile-files').value = '';
+    await load();
+  } catch (error) {
+    $('foxdb-profile-status').textContent = `Import failed: ${error.message}`;
+  } finally {
+    button.disabled = !$('foxdb-profile-files').files?.length;
+  }
 };
 if (visibleTabs().some(t => t[0] === location.hash.slice(1))) S.tab = location.hash.slice(1);
 window.addEventListener('pagehide', () => {

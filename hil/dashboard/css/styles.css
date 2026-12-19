@@ -17,6 +17,10 @@ input[type=number]{width:6.5em}button{cursor:pointer}button:hover{border-color:v
 .logging-controls[hidden],button[hidden]{display:none}
 #log-status{color:var(--mute);max-width:38ch;overflow-wrap:anywhere}
 #log-status.recording{color:var(--ink);font-weight:700}
+.profile-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.profile-controls[hidden]{display:none}
+.profile-controls input[type=file]{max-width:15em;font-size:12px}
+#foxdb-profile-status{color:var(--mute);max-width:38ch;overflow-wrap:anywhere}
 nav{display:flex;flex-wrap:wrap;gap:2px;padding:0 20px;background:var(--panel);border-bottom:1px solid var(--line)}
 nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:10px 12px}
 nav button[aria-selected=true]{border-bottom-color:var(--ink);font-weight:650}

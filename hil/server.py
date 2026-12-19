@@ -20,7 +20,12 @@ from typing import Any, Optional
 from urllib.parse import unquote, urlsplit
 
 try:
-    from .foxdb import FoxDBError, FoxDBReader, load_profiles
+    from .foxdb import (
+        FoxDBError,
+        FoxDBReader,
+        load_profiles,
+        load_profiles_from_uploads,
+    )
     from .inventory import (
         parse_i2c_clients,
         parse_i2c_devices,
@@ -29,7 +34,12 @@ try:
     from .csv_logging import CSVSessionLogger, LoggingError
     from .probe import CommandResult, run_remote_batch
 except ImportError:
-    from foxdb import FoxDBError, FoxDBReader, load_profiles
+    from foxdb import (
+        FoxDBError,
+        FoxDBReader,
+        load_profiles,
+        load_profiles_from_uploads,
+    )
     from inventory import (
         parse_i2c_clients,
         parse_i2c_devices,
@@ -47,6 +57,7 @@ DEFAULT_KISS_PORT = 8203
 DEFAULT_FOXDB_DIR = Path.home() / "FoxTelem" / "FOXDB"
 DEFAULT_LOG_DIR = Path.home() / "CubeSatSim-HIL" / "logs"
 MAX_LOG_REQUEST_BYTES = 1_048_576
+MAX_PROFILE_UPLOAD_BYTES = 1_048_576
 I2C_CLIENT_RE = re.compile(r"(\d+)-([0-9a-fA-F]{4})")
 
 
@@ -408,6 +419,13 @@ def make_handler(
     root = dashboard_dir.resolve()
     session_logger = CSVSessionLogger(log_dir)
     rf_backend = f"rf-{rf_source}"
+    profile_state = {
+        "profiles": (
+            foxdb_profiles
+            if foxdb_profiles is not None
+            else load_profiles() if rf_source == "foxdb" else []
+        )
+    }
 
     class DashboardHandler(BaseHTTPRequestHandler):
         server_version = "CubeSatSim-HIL/1"
@@ -436,6 +454,12 @@ def make_handler(
 
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
+            if path == "/api/hil/v1/foxdb/profiles/import":
+                if rf_source != "foxdb":
+                    self._send_json(404, {"error": "FoxTelem FOXDB is not enabled"})
+                    return
+                self._import_foxdb_profiles()
+                return
             if path not in (
                 "/api/hil/v1/log/start",
                 "/api/hil/v1/log/append",
@@ -470,14 +494,55 @@ def make_handler(
             except OSError as error:
                 self._send_json(500, {"error": f"logging I/O failed: {error}"})
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _import_foxdb_profiles(self) -> None:
+            try:
+                body = self._read_json_body(MAX_PROFILE_UPLOAD_BYTES)
+                files = body.get("files")
+                if not isinstance(files, list) or not files:
+                    raise ValueError("files must be a non-empty array")
+                uploads = []
+                upload_size = 0
+                for item in files:
+                    if not isinstance(item, dict):
+                        raise ValueError("each uploaded file must be an object")
+                    name = item.get("name")
+                    content = item.get("content")
+                    if not isinstance(name, str) or not isinstance(content, str):
+                        raise ValueError("each file needs a name and text content")
+                    upload_size += len(name.encode("utf-8")) + len(
+                        content.encode("utf-8")
+                    )
+                    if upload_size > MAX_PROFILE_UPLOAD_BYTES:
+                        raise ValueError("uploaded profile files exceed the size limit")
+                    uploads.append((name, content))
+
+                profiles = load_profiles_from_uploads(uploads)
+                profile_state["profiles"] = profiles
+                self._send_json(
+                    200,
+                    {
+                        "profiles": [
+                            {
+                                "name": profile["name"],
+                                "field_count": len(profile["fields"]),
+                            }
+                            for profile in profiles
+                        ]
+                    },
+                )
+            except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as error:
+                self._send_json(400, {"error": str(error)})
+
+        def _read_json_body(
+            self, max_bytes: int = MAX_LOG_REQUEST_BYTES
+        ) -> dict[str, Any]:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError as error:
                 raise ValueError("invalid Content-Length") from error
-            if length <= 0 or length > MAX_LOG_REQUEST_BYTES:
+            if length <= 0 or length > max_bytes:
                 raise ValueError(
-                    f"request body must be between 1 and {MAX_LOG_REQUEST_BYTES} bytes"
+                    f"request body must be between 1 and {max_bytes} bytes"
                 )
             try:
                 body = json.loads(self.rfile.read(length))
@@ -624,7 +689,7 @@ def make_handler(
             self.end_headers()
             self.wfile.write(b"retry: 5000\n\n")
             self.wfile.flush()
-            reader = FoxDBReader(foxdb_dir, foxdb_profiles)
+            reader = FoxDBReader(foxdb_dir, profile_state["profiles"])
             try:
                 self._write_sse(
                     "status",
