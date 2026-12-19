@@ -6,7 +6,7 @@ export const MODES = [
 ];
 export const FIXTURES = [
   ['demo', 'Demo: snapshot tipico'],
-  ['bus3-scan', 'Demo: bus 3 con 0x08–0x77'],
+  ['bus3-scan', 'Demo: bus 3 con 0x08-0x77'],
   ['ssh-fail', 'Demo: SSH fallito'],
   ['minimal', 'Demo: campi opzionali assenti'],
 ];

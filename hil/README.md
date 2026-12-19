@@ -145,7 +145,7 @@ demodulate FSK/BPSK; FoxTelem must already be decoding and saving records.
 
 Install FoxTelem on the control PC and add the CubeSatSim-FSK and
 CubeSatSim-BPSK spacecraft definitions as described in `spacecraft/README.md`.
-Configure FoxTelem's data/log directory (File → Settings → Log Files
+Configure FoxTelem's data/log directory (File > Settings > Log Files
 Directory); FOXDB files are in the `FOXDB` subdirectory of that directory.
 Pass the path to that `FOXDB` directory itself, for example:
 

@@ -40,7 +40,7 @@ function renderLoggingControls() {
     $('log-status').textContent = `Logging error: ${S.logging.error}`;
   } else if (active) {
     const sourceText = compatible
-      ? `${S.logging.source_backend} — ${S.logging.events} events / ${S.logging.rows} fields`
+      ? `${S.logging.source_backend}: ${S.logging.events} events / ${S.logging.rows} fields`
       : `active for ${S.logging.source_mode}; current mode is not being logged`;
     $('log-status').textContent = `${sourceText}; ${S.logging.path}`;
   } else if (source.kind === 'fixture') {
@@ -96,7 +96,7 @@ function num(v, rawStr) {
   const c = classifyNumber(v, nearAbs());
   const txt = esc(rawStr ?? String(v));
   return c === 'zero' ? `<span class="zero mono">${txt}<span class="tag">= 0</span></span>`
-    : c === 'near' ? `<span class="near mono">${txt}<span class="tag">≈ 0</span></span>` : `<span class="mono">${txt}</span>`;
+    : c === 'near' ? `<span class="near mono">${txt}<span class="tag">vicino a 0</span></span>` : `<span class="mono">${txt}</span>`;
 }
 const nearAbs = () => { const x = parseFloat($('near').value); return Number.isFinite(x) && x >= 0 ? x : 0; };
 const sshState = s => s.transport === 'local'
@@ -116,7 +116,7 @@ V.overview = s => {
   const buses = c.i2c?.buses, ser = c.serial?.devices, run = c.services?.running;
   const na = notAcquired(s) ? absent(acquisitionFailure(s)) : null;
   const when = s.captured_at ?? s.timestamp ?? s._fixture?.captured_at;
-  return (notAcquired(s) ? `<div class="banner" role="alert"><strong>Acquisizione fallita.</strong> Le liste vuote qui sotto non significano “nessun dispositivo”: i dati non sono stati acquisiti.<br>Dettaglio: ${show(s.error ?? s.ssh_error ?? s.raw?.ssh?.stderr)}</div>` : '') +
+  return (notAcquired(s) ? `<div class="banner" role="alert"><strong>Acquisizione fallita.</strong> Le liste vuote qui sotto non significano "nessun dispositivo": i dati non sono stati acquisiti.<br>Dettaglio: ${show(s.error ?? s.ssh_error ?? s.raw?.ssh?.stderr)}</div>` : '') +
     `<h2>Connessione</h2>` + kv([['Target', show(s.target)], ['Trasporto', show(s.transport ?? 'ssh')], ['Esito acquisizione', esc(sshState(s))], ['Schema', show(s.schema)], ['Ultimo aggiornamento noto', when ? esc(when) : absent('non fornito dallo snapshot')]]) +
     `<h2>Acquisizione</h2>` + kv([
       ['Servizi (righe raw)', na ?? (Array.isArray(run) ? `${run.length} righe, stato ${status(c.services?.status)}` : absent('non presente'))],
@@ -140,7 +140,7 @@ V.power = s => {
   const scan = (b, a) => {
     const bus = s.components?.i2c?.buses?.find(x => x.bus === b);
     if (bus?.scan_status !== 'ok') return absent('scansione non eseguita');
-    return Array.isArray(bus.addresses) ? (bus.addresses.map(normAddr).includes(normAddr(a)) ? 'sì' : 'no') : absent('—');
+    return Array.isArray(bus.addresses) ? (bus.addresses.map(normAddr).includes(normAddr(a)) ? 'sì' : 'no') : absent('non disponibile');
   };
   const measurementText = runtimeSnapshot ? 'valore serializzato nel runtime' : 'raw';
   return `<h2>INA / Power</h2>
@@ -160,7 +160,7 @@ V.payload = s => {
   const { frames, outside } = splitFrames(p.raw_output);
   return `<h2>Pico / UART (log del runtime)</h2>
   <p class="note">Adapter <code>${esc(p.adapter ?? '?')}</code>: ${status(p.status)}. I frame provengono dal log passivo del runtime, non da una lettura concorrente della UART; sono mostrati delimitati da <code>_START_FLAG_</code> e <code>_END_FLAG_</code>. Nessun parser BME280/MPU6050 è attivo in questo prototipo.</p>` +
-    `<h3>Frame delimitati: ${frames.length}</h3>` + (frames.length ? frames.map((f, i) => `<p class="mono">Frame ${i + 1}</p>${pre(f)}`).join('') : `<p>${absent('nessun frame completo nell’output')}</p>`) +
+    `<h3>Frame delimitati: ${frames.length}</h3>` + (frames.length ? frames.map((f, i) => `<p class="mono">Frame ${i + 1}</p>${pre(f)}`).join('') : `<p>${absent("nessun frame completo nell'output")}</p>`) +
     (outside.trim() ? `<h3>Testo fuori dai marcatori</h3>${pre(outside)}` : '') +
     `<details><summary>Output seriale completo</summary>${pre(p.raw_output)}</details>${p.raw_error ? `<h3>Errore</h3>${pre(p.raw_error)}` : ''}`;
 };
@@ -169,7 +169,7 @@ V.i2c = s => {
   const buses = s.components?.i2c?.buses;
   if (notAcquired(s) && !Array.isArray(buses)) return `<h2>I²C e Unknown</h2><p>${absent(acquisitionFailure(s))}</p>`;
   const activeScan = Array.isArray(buses) && buses.some(b => b.scan_status === 'ok');
-  return `<h2>I²C e Unknown</h2><p class="note">${activeScan ? 'Gli indirizzi sono <strong>osservati</strong> da una scansione, non dispositivi identificati: nessun modello viene attribuito.' : 'Nessuna scansione I²C attiva è stata eseguita da questa API. Gli eventuali indirizzi sono client registrati in sysfs, non una lista completa dei dispositivi sul bus.'} La lunghezza dell’elenco è quella ricevuta dal backend.</p>` +
+  return `<h2>I²C e Unknown</h2><p class="note">${activeScan ? 'Gli indirizzi sono <strong>osservati</strong> da una scansione, non dispositivi identificati: nessun modello viene attribuito.' : 'Nessuna scansione I²C attiva è stata eseguita da questa API. Gli eventuali indirizzi sono client registrati in sysfs, non una lista completa dei dispositivi sul bus.'} La lunghezza dell'elenco è quella ricevuta dal backend.</p>` +
     (Array.isArray(buses) ? buses.map(b => `<h3>Bus ${esc(b.bus)} (${esc(b.device ?? '?')}): scan_status ${status(b.scan_status)}</h3>` +
       (Array.isArray(b.addresses) ? `<p>${b.addresses.length} indirizzi osservati${b.addresses.length > 20 ? ' (elenco molto lungo: va letto come ricevuto, non come numero di sensori)' : ''}</p><div class="chips mono">${b.addresses.map(a => `<span>${esc(a)}</span>`).join('') || absent('nessun indirizzo')}</div>` : `<p>${absent('addresses non presente')}</p>`) +
       `<details><summary>raw_scan</summary>${pre(b.raw_scan)}</details>${b.raw_error ? `<h3>raw_error</h3>${pre(b.raw_error)}` : ''}`).join('') : `<p>${absent('components.i2c.buses non presente')}</p>`);
@@ -201,7 +201,7 @@ const foxdbFields = packet => {
   const rows = (packet.fields ?? []).map(field =>
     `<tr><td>${show(field.index)}</td><th scope="row">${esc(field.field ?? '')}${field.short_name ? ` <small>(${esc(field.short_name)})</small>` : ''}</th><td class="mono">${show(field.raw_value)}</td><td>${field.converted_value === undefined ? absent('non convertito') : `${show(field.converted_value)} ${show(field.unit)}`}</td></tr>`
   );
-  return `<details><summary>${esc(packet.value_format ?? 'raw_unconverted')} — ${rows.length} fields</summary>` +
+  return `<details><summary>${esc(packet.value_format ?? 'raw_unconverted')}: ${rows.length} fields</summary>` +
     table('FOXDB fields (raw value preserved; profile conversion when available)', ['Index', 'FoxTelem profile field', 'Raw value', 'Converted value / unit'], rows) +
     `<p>Profile layout: ${show(packet.layout_profile)}</p></details>`;
 };
@@ -214,9 +214,9 @@ V.rf = state => {
     ? `<tr><td>${show(packet.report_date)}</td><td>${show(packet.fox_id)}</td><td>${show(packet.reset_count)}</td><td>${show(packet.uptime)}</td><td>${show(packet.telemetry_type)}</td><td>${show(packet.mode)}</td><td>${foxdbFields(packet)}</td></tr>`
     : `<tr><td class="mono">${esc(packet.received_at)}</td><td>${show(packet.destination)}</td><td>${show(packet.source)}</td><td>${status(packet.decode_status)}</td><td>${rfTelemetry(packet.telemetry)}</td><td>${show(packet.information_text)}</td><td><details><summary>AX.25 raw</summary><code>${esc(packet.frame_hex)}</code><br>Information hex: <code>${esc(packet.information_hex)}</code></details></td></tr>`
   );
-  return `<h2>RF ONLY — ${foxdb ? 'FoxTelem FOXDB' : 'Direwolf / AFSK'}</h2>
+  return `<h2>RF ONLY: ${foxdb ? 'FoxTelem FOXDB' : 'Direwolf / AFSK'}</h2>
     <p>Stato ricevitore: ${status(state.rfStatus.status)}${rfError ? `<br>Dettaglio: ${show(rfError)}` : ''}</p>
-    <p>${state.rfEvents.length} record ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell’esito radio.</p>` +
+    <p>${state.rfEvents.length} record ricevuti da quando questa pagina è stata aperta. Nessuna valutazione automatica dell'esito radio.</p>` +
     (foxdb
       ? `<p class="note">Sorgente locale in sola lettura. I valori raw salvati da FoxTelem restano sempre visibili; etichette, unità e conversioni sono mostrate quando il profilo importato corrisponde al tipo e al numero di campi. Conversioni non supportate restano raw.</p>` +
         table('Record FoxTelem FOXDB', ['Data report', 'Fox ID', 'Reset', 'Uptime', 'Tipo', 'Mode', 'Campi'], rows)
@@ -226,16 +226,28 @@ V.rf = state => {
 V.rfOverview = state => {
   const packet = state.rfEvents[state.rfEvents.length - 1];
   if (!packet) {
-    return `<h2>Overview — telemetria RF</h2><p>${absent('in attesa del primo record RF')}</p>`;
+    return `<h2>Overview: telemetria RF</h2><p>${absent('in attesa del primo record RF')}</p>`;
   }
   if (packet.transport === 'foxtelem-foxdb') {
     const rows = (packet.fields ?? []).map(field => {
-      const value = field.converted_value === undefined
-        ? `${show(field.raw_value)} <small>(raw; conversione non disponibile)</small>`
-        : `<strong>${show(field.converted_value)}</strong>`;
-      return `<tr><th scope="row">${esc(field.field ?? `field_${field.index}`)}</th><td>${value}</td><td>${field.unit ? esc(field.unit) : '—'}</td></tr>`;
+      const converted = field.converted_value;
+      const numericValue = typeof converted === 'number'
+        ? converted
+        : typeof converted === 'string' && converted.trim() !== ''
+          ? Number(converted)
+          : NaN;
+      const value = converted === undefined
+        ? `<span class="mono">${show(field.raw_value)}</span> <small>(raw)</small>`
+        : Number.isFinite(numericValue)
+          ? num(numericValue, String(converted))
+          : show(converted);
+      const label = esc(field.field ?? `field_${field.index}`);
+      const shortName = field.short_name
+        ? ` <small>(${esc(field.short_name)})</small>`
+        : '';
+      return `<tr><th scope="row">${label}${shortName}</th><td>${value}</td><td>${field.unit ? esc(field.unit) : 'non disponibile'}</td></tr>`;
     });
-    return `<h2>Overview — ultimo record FoxTelem</h2>` +
+    return `<h2>Overview: ultimo record FoxTelem</h2>` +
       `${kv([
         ['Report', show(packet.report_date)],
         ['Reset', show(packet.reset_count)],
@@ -243,10 +255,10 @@ V.rfOverview = state => {
         ['Tipo', show(packet.telemetry_type)],
         ['Profilo', show(packet.layout_profile)],
       ])}` +
-      `<p class="note">Valori convertiti secondo il profilo FoxTelem quando disponibile; in caso contrario viene mostrato il raw. I raw originali sono sempre disponibili in Ricezione RF e Raw JSON.</p>` +
+      `<p class="note">Valori convertiti secondo il profilo FoxTelem quando disponibile; in caso contrario viene mostrato il raw. Le evidenziazioni zero/vicino a zero usano il margine impostato sopra, come in SSH. I raw originali sono sempre disponibili in Ricezione RF e Raw JSON.</p>` +
       table('Valori telemetrici', ['Campo', 'Valore', 'Unità'], rows);
   }
-  return `<h2>Overview — ultimo frame AX.25</h2>` +
+  return `<h2>Overview: ultimo frame AX.25</h2>` +
     `${kv([
       ['Ricevuto', show(packet.received_at)],
       ['Destinazione', show(packet.destination)],
@@ -276,7 +288,7 @@ function render() {
     ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>`
     : source.kind === 'rf'
       ? S.tab === 'json' ? V.json(S.snap) : S.tab === 'rf' ? V.rf(S) : V.rfOverview(S)
-      : S.snap ? V[S.tab](S.snap) : '…';
+      : S.snap ? V[S.tab](S.snap) : 'Caricamento';
   if (S.tab === 'json' && S.snap) {
     $('copy').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S.snap, null, 2)); $('copied').textContent = 'Copiato.'; } catch (e) { $('copied').textContent = 'Copia non riuscita: ' + e.message; } };
     $('dl').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S.snap, null, 2)], { type: 'application/json' })); a.download = 'snapshot.json'; a.click(); };
@@ -399,7 +411,7 @@ $('foxdb-profile-import').onclick = async () => {
   if (!files.length) return;
   const button = $('foxdb-profile-import');
   button.disabled = true;
-  $('foxdb-profile-status').textContent = 'Importing profiles…';
+  $('foxdb-profile-status').textContent = 'Importazione profili in corso.';
   try {
     const uploads = await Promise.all(files.map(async file => ({
       name: file.name,
@@ -415,7 +427,7 @@ $('foxdb-profile-import').onclick = async () => {
     const profileText = result.profiles
       .map(profile => `${profile.name} (${profile.field_count} fields)`)
       .join(', ');
-    $('foxdb-profile-status').textContent = `Imported: ${profileText}. Refreshing RF stream…`;
+    $('foxdb-profile-status').textContent = `Profili importati: ${profileText}. Aggiorno lo stream RF.`;
     $('foxdb-profile-files').value = '';
     await load();
   } catch (error) {

@@ -59,7 +59,7 @@ FoxTelem telemetry or FUNcube.
 The RF backend can instead consume records FoxTelem has already decoded and
 saved. Install FoxTelem on the control PC and add the CubeSatSim-FSK and
 CubeSatSim-BPSK spacecraft profiles using `spacecraft/README.md`. In FoxTelem,
-set the data location under **File → Settings → Log Files Directory**. The
+set the data location under **File > Settings > Log Files Directory**. The
 backend path is the `FOXDB` subdirectory of that location, not the FoxTelem
 installation directory. For example, with FoxTelem data in `~/FoxTelem`, run:
 
