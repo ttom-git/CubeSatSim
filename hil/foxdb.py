@@ -13,10 +13,17 @@ from typing import Any, Optional, Sequence
 SEGMENT_RE = re.compile(r"^(?P<base>.+)_(?P<reset>\d+)_(?P<uptime>\d+)\.log$")
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "spacecraft" / "FoxTelem_1.13i"
 PROFILE_FILES = {
-    "fsk": PROFILE_DIR / "CubeSatSim_rttelemetry.csv",
-    "bpsk": PROFILE_DIR / "CubeSatSim_PSK_rttelemetry.csv",
+    "fsk_rt": PROFILE_DIR / "CubeSatSim_rttelemetry.csv",
+    "fsk_min": PROFILE_DIR / "CubeSatSim_mintelemetry.csv",
+    "fsk_max": PROFILE_DIR / "CubeSatSim_maxtelemetry.csv",
+    "bpsk_rt": PROFILE_DIR / "CubeSatSim_PSK_rttelemetry.csv",
+    "bpsk_min": PROFILE_DIR / "CubeSatSim_PSK_mintelemetry.csv",
+    "bpsk_max": PROFILE_DIR / "CubeSatSim_PSK_maxtelemetry.csv",
 }
 RT_TYPES = {"rt", "realtime", "1"}
+PSK_MODES = {"bpsk", "psk"}
+FOXDB_TYPES = {"1": "rt", "2": "max", "3": "min"}
+TYPE_LABELS = {"rt": "RT", "max": "MAX", "min": "MIN"}
 CURVE_COLUMNS = ("a", "bx", "cx^2", "dx^3", "ex^4", "fx^5")
 
 
@@ -27,6 +34,13 @@ class FoxDBError(ValueError):
 def _normalize_type(value: str) -> str:
     normalized = value.strip().lower()
     return "rt" if normalized in RT_TYPES else normalized
+
+
+def _foxdb_message_type(value: str, mode: Optional[str]) -> str:
+    normalized = _normalize_type(value)
+    if normalized in FOXDB_TYPES and (mode or "").strip().lower() not in PSK_MODES:
+        return FOXDB_TYPES[normalized]
+    return normalized
 
 
 def _parse_conversion_curves(
@@ -182,7 +196,12 @@ def _match_profile(
     values: list[str],
     profiles: Sequence[dict[str, Any]],
 ) -> tuple[Optional[dict[str, Any]], list[str], Optional[str]]:
-    message_type = _normalize_type(telemetry_type)
+    mode_hint = (
+        values[0].strip().lower()
+        if values and values[0].strip().upper() in {"FSK", "BPSK", "PSK"}
+        else None
+    )
+    message_type = _foxdb_message_type(telemetry_type, mode_hint)
     candidates = []
     for profile in profiles:
         if message_type not in profile["types"]:
@@ -215,10 +234,16 @@ def parse_foxdb_row(
 
     report_date, fox_id, reset_count, uptime, telemetry_type = columns[:5]
     values = columns[5:]
+    mode_hint = (
+        values[0].strip().lower()
+        if values and values[0].strip().upper() in {"FSK", "BPSK", "PSK"}
+        else None
+    )
     selected_profiles = DEFAULT_PROFILES if profiles is None else profiles
     profile, values, mode = _match_profile(
         telemetry_type, values, selected_profiles
     )
+    message_type = _foxdb_message_type(telemetry_type, mode_hint or mode)
 
     fields = []
     for index, value in enumerate(values):
@@ -246,6 +271,7 @@ def parse_foxdb_row(
         "reset_count": reset_count,
         "uptime": uptime,
         "telemetry_type": telemetry_type,
+        "telemetry_type_name": TYPE_LABELS.get(message_type),
         "mode": mode,
         "layout_profile": profile["name"] if profile else None,
         "value_format": (

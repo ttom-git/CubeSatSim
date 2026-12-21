@@ -206,12 +206,16 @@ const foxdbFields = packet => {
     `<p>Profile layout: ${show(packet.layout_profile)}</p></details>`;
 };
 
+const foxdbType = packet => packet.telemetry_type_name
+  ? `${show(packet.telemetry_type)} (${esc(packet.telemetry_type_name)})`
+  : show(packet.telemetry_type);
+
 V.rf = state => {
   const foxdb = state.rfStatus.receiver === 'FoxTelem FOXDB';
   const rfError = state.rfStatus.error ??
     (state.rfStatus.row_errors ? state.rfStatus.row_errors.join('; ') : null);
   const rows = [...state.rfEvents].reverse().map(packet => foxdb
-    ? `<tr><td>${show(packet.report_date)}</td><td>${show(packet.fox_id)}</td><td>${show(packet.reset_count)}</td><td>${show(packet.uptime)}</td><td>${show(packet.telemetry_type)}</td><td>${show(packet.mode)}</td><td>${foxdbFields(packet)}</td></tr>`
+    ? `<tr><td>${show(packet.report_date)}</td><td>${show(packet.fox_id)}</td><td>${show(packet.reset_count)}</td><td>${show(packet.uptime)}</td><td>${foxdbType(packet)}</td><td>${show(packet.mode)}</td><td>${foxdbFields(packet)}</td></tr>`
     : `<tr><td class="mono">${esc(packet.received_at)}</td><td>${show(packet.destination)}</td><td>${show(packet.source)}</td><td>${status(packet.decode_status)}</td><td>${rfTelemetry(packet.telemetry)}</td><td>${show(packet.information_text)}</td><td><details><summary>AX.25 raw</summary><code>${esc(packet.frame_hex)}</code><br>Information hex: <code>${esc(packet.information_hex)}</code></details></td></tr>`
   );
   return `<h2>RF ONLY: ${foxdb ? 'FoxTelem FOXDB' : 'Direwolf / AFSK'}</h2>
@@ -229,6 +233,57 @@ V.rfOverview = state => {
     return `<h2>Overview: telemetria RF</h2><p>${absent('in attesa del primo record RF')}</p>`;
   }
   if (packet.transport === 'foxtelem-foxdb') {
+    const latest = {};
+    for (const event of state.rfEvents) {
+      if (event.transport === 'foxtelem-foxdb' && ['RT', 'MIN', 'MAX'].includes(event.telemetry_type_name)) {
+        latest[event.telemetry_type_name] = event;
+      }
+    }
+    const records = ['RT', 'MIN', 'MAX'].map(type => latest[type]).filter(Boolean);
+    if (records.length) {
+      const byIndex = type => new Map(
+        (latest[type]?.fields ?? []).map(field => [field.index, field]),
+      );
+      const fieldsByType = {
+        RT: byIndex('RT'),
+        MIN: byIndex('MIN'),
+        MAX: byIndex('MAX'),
+      };
+      const indexes = [...new Set(records.flatMap(event => event.fields.map(field => field.index)))].sort((a, b) => a - b);
+      const valueCell = field => {
+        if (!field) return absent('non ricevuto');
+        if (field.converted_value === undefined) {
+          return `<span class="mono">${show(field.raw_value)}</span> <small>(raw)</small>`;
+        }
+        const value = Number(field.converted_value);
+        const display = Number.isFinite(value)
+          ? num(value, String(field.converted_value))
+          : show(field.converted_value);
+        return `${display}<br><small>raw: ${show(field.raw_value)}</small>`;
+      };
+      const rows = indexes.map(index => {
+        const field = fieldsByType.RT.get(index)
+          ?? fieldsByType.MIN.get(index)
+          ?? fieldsByType.MAX.get(index);
+        const label = esc(field?.field ?? `field_${index}`);
+        const shortName = field?.short_name
+          ? ` <small>(${esc(field.short_name)})</small>`
+          : '';
+        const unit = field?.unit ? esc(field.unit) : 'non disponibile';
+        return `<tr><th scope="row">${label}${shortName}</th><td>${valueCell(fieldsByType.RT.get(index))}</td><td>${valueCell(fieldsByType.MIN.get(index))}</td><td>${valueCell(fieldsByType.MAX.get(index))}</td><td>${unit}</td></tr>`;
+      });
+      const latestRecord = records.reduce((a, b) => (
+        (b.report_date ?? '') > (a.report_date ?? '') ? b : a
+      ));
+      return `<h2>Overview: FoxTelem RT, MIN e MAX</h2>` +
+      `${kv([
+        ['Report più recente', show(latestRecord.report_date)],
+        ['Reset', show(latestRecord.reset_count)],
+        ['Uptime RT', show(latest.RT?.uptime)],
+      ])}` +
+      `<p class="note">RT è la lettura corrente; MIN e MAX sono gli estremi registrati dal reset. Le conversioni usano i profili FoxTelem corrispondenti. Il valore raw resta visibile sotto ogni conversione; colori e margine funzionano come nelle viste SSH.</p>` +
+      table('Valori telemetrici', ['Campo', 'RT corrente', 'MIN dal reset', 'MAX dal reset', 'Unità'], rows);
+    }
     const rows = (packet.fields ?? []).map(field => {
       const converted = field.converted_value;
       const numericValue = typeof converted === 'number'
@@ -242,20 +297,16 @@ V.rfOverview = state => {
           ? num(numericValue, String(converted))
           : show(converted);
       const label = esc(field.field ?? `field_${field.index}`);
-      const shortName = field.short_name
-        ? ` <small>(${esc(field.short_name)})</small>`
-        : '';
-      return `<tr><th scope="row">${label}${shortName}</th><td>${value}</td><td>${field.unit ? esc(field.unit) : 'non disponibile'}</td></tr>`;
+      return `<tr><th scope="row">${label}</th><td>${value}</td><td>${field.unit ? esc(field.unit) : 'non disponibile'}</td></tr>`;
     });
-    return `<h2>Overview: ultimo record FoxTelem</h2>` +
+    return `<h2>Overview: ultimo record FoxTelem (${foxdbType(packet)})</h2>` +
       `${kv([
         ['Report', show(packet.report_date)],
         ['Reset', show(packet.reset_count)],
         ['Uptime', show(packet.uptime)],
-        ['Tipo', show(packet.telemetry_type)],
         ['Profilo', show(packet.layout_profile)],
       ])}` +
-      `<p class="note">Valori convertiti secondo il profilo FoxTelem quando disponibile; in caso contrario viene mostrato il raw. Le evidenziazioni zero/vicino a zero usano il margine impostato sopra, come in SSH. I raw originali sono sempre disponibili in Ricezione RF e Raw JSON.</p>` +
+      `<p class="note">Valori raw conservati; verranno mostrati insieme a RT, MIN e MAX quando il profilo corrispondente è disponibile.</p>` +
       table('Valori telemetrici', ['Campo', 'Valore', 'Unità'], rows);
   }
   return `<h2>Overview: ultimo frame AX.25</h2>` +

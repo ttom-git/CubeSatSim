@@ -78,19 +78,18 @@ inside FOXDB. It does not use `Fox1rtTelemetry.log`, control FoxTelem, or
 demodulate FSK/BPSK itself.
 
 Use `--foxdb-profile` to import the active FoxTelem `*_rttelemetry.csv` profile;
-repeat it for additional layouts. HIL matches by message type and field count
-and reads a sibling `CubeSatSim_conversion_curves.csv` when present. The page
-shows field names and units, always retains the raw value, and displays a
-converted value when its polynomial curve is supported. Other conversions and
-unmatched layouts remain raw (`field_N` labels). Without an imported profile,
-the bundled FoxTelem 1.13i FSK and PSK profiles are used.
+repeat it for additional layouts. Also import matching `*_mintelemetry.csv` and
+`*_maxtelemetry.csv` profiles for DUV/FSK type 3 and type 2 frames. HIL matches
+by message type and field count and reads a sibling
+`CubeSatSim_conversion_curves.csv` when present. It retains raw values and adds
+profile labels, units, and supported polynomial conversions. Other conversions
+and unmatched layouts remain raw (`field_N` labels).
 The FoxTelem RF page can import profile CSVs using its file picker. Select the
-profile(s) and optional `CubeSatSim_conversion_curves.csv`; this replaces the
-active profile set until the server restarts. The files are read in memory,
-not saved to disk, and raw values remain available.
-In RF mode, **Overview** shows the latest record's profile fields with converted
-values and units where available; use **Ricezione RF** or **Raw JSON** to inspect
-the preserved raw values.
+RT, MIN, and MAX profiles plus the optional `CubeSatSim_conversion_curves.csv`;
+this replaces the active profile set until the server restarts. Files are read
+in memory, not saved to disk. In RF mode, **Overview** displays RT, MIN, and MAX
+side by side; use **Ricezione RF** or **Raw JSON** to inspect individual records
+and their preserved raw values.
 
 `GET /api/hil/v1/ssh/snapshot` provides the SSH snapshot;
 `GET /api/hil/v1/rf/stream` provides server-sent events from the selected RF

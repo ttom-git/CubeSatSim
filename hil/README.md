@@ -163,10 +163,11 @@ records when testing a live receive chain. The adapter only reads segmented
 `<base>_<reset>_<uptime>.log` files under FOXDB. It does not read the legacy
 `Fox1rtTelemetry.log`, issue commands to FoxTelem, or perform RF demodulation.
 
-Use `--foxdb-profile` to import the `*_rttelemetry.csv` profile FoxTelem uses;
+Use `--foxdb-profile` to import the FoxTelem RT, MIN, and MAX CSV profiles;
 repeat the option to load more layouts. The adapter matches profiles by message
 type and exact field count, and loads a sibling `CubeSatSim_conversion_curves.csv`
-when present. FOXDB type `1` is treated as real-time telemetry. The dashboard
+when present. For DUV/FSK, FOXDB types `1`, `2`, and `3` map to RT, MAX, and MIN.
+The dashboard
 shows profile names and units, preserves every raw value, and applies supported
 polynomial conversion curves alongside the raw values. Other conversion types
 remain raw; unmatched or ambiguous layouts keep positional `field_N` labels.
@@ -174,8 +175,7 @@ Without `--foxdb-profile`, the bundled FoxTelem 1.13i FSK and PSK profiles are
 used. FUNcube remains unsupported by the RF dashboard.
 
 The FoxTelem RF page also has a browser file picker for importing profile CSVs
-at runtime. Select one or more profile files and, if available, the matching
-`CubeSatSim_conversion_curves.csv`; the selected set replaces the active profile
-set until the server restarts. Files are read in memory and are not written to
-the server filesystem. This requires no compile-time schema change and leaves
-raw FOXDB values intact.
+at runtime. Select the matching RT, MIN, and MAX profile files and, if available,
+the `CubeSatSim_conversion_curves.csv`; the selected set replaces the active
+profile set until the server restarts. Files are read in memory and are not
+written to the server filesystem. Raw FOXDB values remain intact.

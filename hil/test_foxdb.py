@@ -24,6 +24,8 @@ PROFILE_46 = (
     / "FoxTelem_1.09m"
     / "CubeSatSim_rttelemetry.csv"
 )
+PROFILE_46_MIN = PROFILE_46.with_name("CubeSatSim_mintelemetry.csv")
+PROFILE_46_MAX = PROFILE_46.with_name("CubeSatSim_maxtelemetry.csv")
 
 
 class FoxDBRowTests(unittest.TestCase):
@@ -65,6 +67,44 @@ class FoxDBRowTests(unittest.TestCase):
         self.assertEqual(row["fields"][2]["unit"], "V")
         self.assertEqual(row["fields"][2]["raw_value"], "89")
         self.assertEqual(row["fields"][2]["converted_value"], "0.89")
+
+    def test_numeric_type_two_and_three_map_to_max_and_min_profiles(self):
+        profiles = load_profiles([PROFILE_46, PROFILE_46_MIN, PROFILE_46_MAX])
+        values = [str(index) for index in range(46)]
+        values[2] = "90"
+        maximum = parse_foxdb_row(
+            ",".join(["20261221114618", "7", "75", "97", "2", *values]),
+            profiles,
+        )
+        values[2] = "89"
+        minimum = parse_foxdb_row(
+            ",".join(["20261221114736", "7", "75", "175", "3", *values]),
+            profiles,
+        )
+
+        self.assertEqual(maximum["telemetry_type"], "2")
+        self.assertEqual(maximum["telemetry_type_name"], "MAX")
+        self.assertEqual(maximum["layout_profile"], PROFILE_46_MAX.name)
+        self.assertEqual(maximum["fields"][2]["field"], "BATT_V")
+        self.assertEqual(maximum["fields"][2]["raw_value"], "90")
+        self.assertEqual(maximum["fields"][2]["converted_value"], "0.90")
+        self.assertEqual(minimum["telemetry_type"], "3")
+        self.assertEqual(minimum["telemetry_type_name"], "MIN")
+        self.assertEqual(minimum["layout_profile"], PROFILE_46_MIN.name)
+        self.assertEqual(minimum["fields"][2]["field"], "BATT_V")
+        self.assertEqual(minimum["fields"][2]["raw_value"], "89")
+        self.assertEqual(minimum["fields"][2]["converted_value"], "0.89")
+
+    def test_bpsk_type_two_is_not_mislabeled_as_fsk_max_telemetry(self):
+        profiles = load_profiles([PROFILE_46, PROFILE_46_MIN, PROFILE_46_MAX])
+        values = ["BPSK", *[str(index) for index in range(46)]]
+        row = parse_foxdb_row(
+            ",".join(["date", "7", "75", "97", "2", *values]), profiles
+        )
+
+        self.assertIsNone(row["layout_profile"])
+        self.assertIsNone(row["telemetry_type_name"])
+        self.assertEqual(row["fields"][0]["raw_value"], "BPSK")
 
     def test_browser_upload_loads_profile_with_optional_conversion_curves(self):
         curves_path = PROFILE_46.with_name("CubeSatSim_conversion_curves.csv")
