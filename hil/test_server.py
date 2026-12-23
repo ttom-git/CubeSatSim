@@ -13,8 +13,10 @@ from urllib.request import Request, urlopen
 from hil.probe import CommandResult
 from hil.server import (
     KISSStreamDecoder,
+    RemoteCameraImageError,
     build_ssh_report,
     decode_ax25_frame,
+    fetch_remote_camera_image,
     kiss_packet_event,
     make_handler,
     parse_cubesatsim_aprs_telemetry,
@@ -226,6 +228,66 @@ class SSHCollectorTests(unittest.TestCase):
         self.assertEqual(report["components"]["i2c"]["buses"], [])
         self.assertEqual(report["adapters"]["power"]["status"], "not_collected")
 
+    def test_fetches_decoded_jpeg_over_noninteractive_ssh(self):
+        image = b"\xff\xd8\xfftest-jpeg"
+        with patch(
+            "hil.server.subprocess.run",
+            return_value=Mock(returncode=0, stdout=image, stderr=b""),
+        ) as run:
+            result = fetch_remote_camera_image(
+                "10.0.0.2", "pi", 8, "/tmp/image file.jpeg"
+            )
+
+        self.assertEqual(result, image)
+        command = run.call_args.args[0]
+        self.assertEqual(command[0], "ssh")
+        self.assertIn("BatchMode=yes", command)
+        self.assertEqual(command[-2], "pi@10.0.0.2")
+        self.assertIn("'/tmp/image file.jpeg'", command[-1])
+
+    def test_camera_image_fetch_reports_missing_or_invalid_files(self):
+        with self.assertRaises(ValueError):
+            fetch_remote_camera_image("10.0.0.2", "pi", 8, "relative/image.jpeg")
+
+        with patch(
+            "hil.server.subprocess.run",
+            return_value=Mock(returncode=66, stdout=b"", stderr=b""),
+        ):
+            with self.assertRaises(RemoteCameraImageError) as missing:
+                fetch_remote_camera_image(
+                    "10.0.0.2",
+                    "pi",
+                    8,
+                    "/home/pi/fctelem/public_html/image_file.jpeg",
+                )
+        self.assertEqual(missing.exception.status_code, 404)
+
+        with patch(
+            "hil.server.subprocess.run",
+            return_value=Mock(returncode=0, stdout=b"not a jpeg", stderr=b""),
+        ):
+            with self.assertRaises(RemoteCameraImageError) as invalid:
+                fetch_remote_camera_image(
+                    "10.0.0.2",
+                    "pi",
+                    8,
+                    "/home/pi/fctelem/public_html/image_file.jpeg",
+                )
+        self.assertEqual(invalid.exception.status_code, 502)
+
+        with patch(
+            "hil.server.subprocess.run",
+            return_value=Mock(returncode=75, stdout=b"", stderr=b""),
+        ):
+            with self.assertRaises(RemoteCameraImageError) as oversized:
+                fetch_remote_camera_image(
+                    "10.0.0.2",
+                    "pi",
+                    8,
+                    "/home/pi/fctelem/public_html/image_file.jpeg",
+                )
+        self.assertEqual(oversized.exception.status_code, 413)
+
 
 class DashboardApiTests(unittest.TestCase):
     def test_logging_api_writes_ssh_snapshots_to_field_oriented_csv(self):
@@ -352,6 +414,53 @@ class DashboardApiTests(unittest.TestCase):
         self.assertEqual(response_report["transport"], "ssh")
         self.assertEqual(response_report["adapters"]["power"]["status"], "not_collected")
         self.assertEqual(page, "dashboard")
+
+    def test_camera_image_endpoint_serves_test_and_transmitting_jpegs(self):
+        image = b"\xff\xd8\xfftransmitting-jpeg"
+        test_image = b"\xff\xd8\xfftest-jpeg"
+        with tempfile.TemporaryDirectory() as directory:
+            handler = make_handler(
+                Path(directory),
+                "10.0.0.2",
+                "pi",
+                8,
+                "/unused",
+                "127.0.0.1",
+                8203,
+                camera_image_path="/remote/transmitting.jpeg",
+                camera_test_image_path="/tmp/test.jpeg",
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever)
+            try:
+                thread.start()
+                with patch(
+                    "hil.server.fetch_remote_camera_image",
+                    side_effect=[image, test_image],
+                ) as fetch:
+                    with urlopen(
+                        f"http://127.0.0.1:{server.server_port}"
+                        "/api/hil/v1/camera/image/transmitting"
+                    ) as response:
+                        body = response.read()
+                        self.assertEqual(response.headers["Content-Type"], "image/jpeg")
+                        self.assertEqual(response.headers["Cache-Control"], "no-store")
+                    with urlopen(
+                        f"http://127.0.0.1:{server.server_port}"
+                        "/api/hil/v1/camera/image/test"
+                    ) as response:
+                        test_body = response.read()
+                self.assertEqual(
+                    fetch.call_args_list[0].args[-1], "/remote/transmitting.jpeg"
+                )
+                self.assertEqual(fetch.call_args_list[1].args[-1], "/tmp/test.jpeg")
+            finally:
+                server.shutdown()
+                thread.join()
+                server.server_close()
+
+        self.assertEqual(body, image)
+        self.assertEqual(test_body, test_image)
 
 
 if __name__ == "__main__":

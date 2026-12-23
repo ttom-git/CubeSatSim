@@ -38,6 +38,13 @@ required.
 INA and other telemetry values are intentionally not collected in SSH mode.
 Select RF ONLY to view the fields present in the received transmission.
 
+In SSH mode, the **Immagine SSDV** tab has separate buttons for the camera test
+shot and the JPEG source used by the transmitter's SSDV encoder. The test image
+defaults to `/tmp/camera-test.jpg` (`--camera-test-image-path`); the SSDV source
+defaults to `/home/pi/CubeSatSim/camera_out.jpg` (`--camera-image-path`). This
+shows what the transmitter is encoding, not an image received over RF. HIL
+starts neither the camera nor the transmitter.
+
 ## RF ONLY
 
 The PC connects to Direwolf's KISS TCP server (default `127.0.0.1:8203`, set

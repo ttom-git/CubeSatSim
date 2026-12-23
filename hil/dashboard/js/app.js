@@ -11,13 +11,18 @@ const S = {
   rfEvents: [],
   rfStatus: { status: 'not_connected' },
   logging: { active: false, events: 0, rows: 0 },
+  cameraImageUrl: null,
+  cameraImageStatus: 'Nessuna immagine caricata.',
+  cameraImageLoading: false,
+  cameraImageLabel: 'Immagine ricevuta',
 };
 let stopRf = null;
 let sshPollTimer = null;
 let sshLoadInFlight = false;
 const TABS = [['overview', 'Overview'], ['power', 'INA / Power'], ['payload', 'Pico / UART'], ['i2c', 'I²C e Unknown'], ['diag', 'Servizi e diagnostica'], ['json', 'Raw JSON']];
+const SSH_TABS = [...TABS, ['camera', 'Immagine SSDV']];
 const RF_TABS = [['overview', 'Overview'], ['rf', 'Ricezione RF'], ['json', 'Raw JSON']];
-const visibleTabs = () => source.kind === 'rf' ? RF_TABS : TABS;
+const visibleTabs = () => source.kind === 'rf' ? RF_TABS : source.kind === 'ssh' ? SSH_TABS : TABS;
 
 async function loggingRequest(path, body) {
   const response = await fetch(`/api/hil/v1/log/${path}`, {
@@ -320,6 +325,17 @@ V.rfOverview = state => {
     `<h3>Informazione</h3>${pre(packet.information_text)}`;
 };
 
+V.cameraImage = () => `<h2>Immagini via SSH</h2>
+  <p class="note">Lo scatto di prova legge il JPEG prodotto direttamente dalla camera. L'immagine SSDV in trasmissione legge la foto sorgente che CubeSatSim codifica in blocchi da trasmettere; non è una ricezione via radio.</p>
+  <div id="camera-image-controls">
+    <button type="button" data-camera-image-kind="test" ${S.cameraImageLoading ? 'disabled' : ''}>Fetch scatto di prova</button>
+    <button type="button" data-camera-image-kind="transmitting" ${S.cameraImageLoading ? 'disabled' : ''}>Fetch immagine SSDV in trasmissione</button>
+  </div>
+  <p id="camera-image-status" role="status">${esc(S.cameraImageStatus)}</p>
+  ${S.cameraImageUrl
+    ? `<p class="note">${esc(S.cameraImageLabel)}</p><img class="camera-image" src="${esc(S.cameraImageUrl)}" alt="${esc(S.cameraImageLabel)}">`
+    : absent('nessuna immagine caricata')}`;
+
 // ---------- shell
 function render() {
   const badge = source.kind === 'ssh' ? 'SSH ONLY' : source.kind === 'rf' ? 'RF ONLY' : 'DEMO / FIXTURE: dati NON live';
@@ -335,8 +351,10 @@ function render() {
   const tabs = visibleTabs();
   $('tabs').innerHTML = tabs.map(([id, l]) => `<button role="tab" id="t-${id}" aria-selected="${id === S.tab}" aria-controls="view" tabindex="${id === S.tab ? 0 : -1}" data-tab="${id}">${esc(l)}</button>`).join('');
   $('view').setAttribute('aria-labelledby', 't-' + S.tab);
-  $('view').innerHTML = S.err
-    ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>`
+  $('view').innerHTML = source.kind === 'ssh' && S.tab === 'camera'
+    ? V.cameraImage()
+    : S.err
+      ? `<div class="banner" role="alert"><strong>Caricamento snapshot fallito.</strong><br>${esc(S.err)}</div>`
     : source.kind === 'rf'
       ? S.tab === 'json' ? V.json(S.snap) : S.tab === 'rf' ? V.rf(S) : V.rfOverview(S)
       : S.snap ? V[S.tab](S.snap) : 'Caricamento';
@@ -401,6 +419,46 @@ async function load() {
     if (source.kind === 'ssh') sshLoadInFlight = false;
   }
   render();
+}
+$('view').addEventListener('click', event => {
+  const button = event.target.closest('[data-camera-image-kind]');
+  if (button) void loadCameraImage(button.dataset.cameraImageKind);
+});
+async function loadCameraImage(kind) {
+  if (S.cameraImageLoading) return;
+  const imageOptions = {
+    test: {
+      endpoint: '/api/hil/v1/camera/image/test',
+      label: 'Scatto di prova della camera',
+    },
+    transmitting: {
+      endpoint: '/api/hil/v1/camera/image/transmitting',
+      label: 'Immagine sorgente della trasmissione SSDV',
+    },
+  };
+  const option = imageOptions[kind];
+  if (!option) return;
+  S.cameraImageLoading = true;
+  S.cameraImageStatus = `Recupero: ${option.label}...`;
+  render();
+  try {
+    const response = await fetch(option.endpoint, { cache: 'no-store' });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error ?? `HTTP ${response.status}`);
+    }
+    const image = await response.blob();
+    const imageUrl = URL.createObjectURL(image);
+    if (S.cameraImageUrl) URL.revokeObjectURL(S.cameraImageUrl);
+    S.cameraImageUrl = imageUrl;
+    S.cameraImageLabel = option.label;
+    S.cameraImageStatus = `JPEG ricevuto (${image.size} byte).`;
+  } catch (error) {
+    S.cameraImageStatus = `Errore: ${error.message}`;
+  } finally {
+    S.cameraImageLoading = false;
+    render();
+  }
 }
 $('tabs').addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { S.tab = t.dataset.tab; location.hash = S.tab; render(); } });
 $('tabs').addEventListener('keydown', e => {
@@ -490,6 +548,7 @@ $('foxdb-profile-import').onclick = async () => {
 if (visibleTabs().some(t => t[0] === location.hash.slice(1))) S.tab = location.hash.slice(1);
 window.addEventListener('pagehide', () => {
   if (stopRf) stopRf();
+  if (S.cameraImageUrl) URL.revokeObjectURL(S.cameraImageUrl);
   if (S.logging.active) {
     navigator.sendBeacon(
       '/api/hil/v1/log/stop',

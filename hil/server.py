@@ -53,12 +53,71 @@ STALE_AFTER_SECONDS = 60
 MAX_KISS_FRAME_BYTES = 4_096
 DEFAULT_DASHBOARD = Path(__file__).resolve().parent / "dashboard"
 DEFAULT_TELEMETRY_LOG = "/home/pi/CubeSatSim/telem.txt"
+DEFAULT_CAMERA_IMAGE_PATH = "/home/pi/CubeSatSim/camera_out.jpg"
+DEFAULT_CAMERA_TEST_IMAGE_PATH = "/tmp/camera-test.jpg"
 DEFAULT_KISS_PORT = 8203
 DEFAULT_FOXDB_DIR = Path.home() / "FoxTelem" / "FOXDB"
 DEFAULT_LOG_DIR = Path.home() / "CubeSatSim-HIL" / "logs"
 MAX_LOG_REQUEST_BYTES = 1_048_576
 MAX_PROFILE_UPLOAD_BYTES = 1_048_576
+MAX_CAMERA_IMAGE_BYTES = 5 * 1_048_576
 I2C_CLIENT_RE = re.compile(r"(\d+)-([0-9a-fA-F]{4})")
+
+
+class RemoteCameraImageError(Exception):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def fetch_remote_camera_image(
+    host: str, user: str, timeout: float, remote_path: str
+) -> bytes:
+    image_path = PurePosixPath(remote_path)
+    if not image_path.is_absolute():
+        raise ValueError("camera image path must be absolute")
+
+    quoted_path = shlex.quote(str(image_path))
+    remote_command = (
+        f"if [ ! -f {quoted_path} ] || [ ! -r {quoted_path} ]; then exit 66; fi; "
+        f"size=$(stat -c %s -- {quoted_path}) || exit 74; "
+        f"case \"$size\" in ''|*[!0-9]*) exit 74;; esac; "
+        f"[ \"$size\" -le {MAX_CAMERA_IMAGE_BYTES} ] || exit 75; "
+        f"head -c {MAX_CAMERA_IMAGE_BYTES + 1} -- {quoted_path}"
+    )
+    try:
+        result = subprocess.run(
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                f"ConnectTimeout={max(1, int(timeout))}",
+                f"{user}@{host}",
+                remote_command,
+            ],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RemoteCameraImageError(504, "SSH image fetch timed out") from error
+    except OSError as error:
+        raise RemoteCameraImageError(502, f"SSH image fetch failed: {error}") from error
+
+    if result.returncode == 66:
+        raise RemoteCameraImageError(404, "Remote image is missing or unreadable")
+    if result.returncode == 75 or len(result.stdout) > MAX_CAMERA_IMAGE_BYTES:
+        raise RemoteCameraImageError(413, "Remote image exceeds the 5 MiB limit")
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()[:500]
+        message = f"SSH image fetch failed (exit {result.returncode})"
+        if detail:
+            message += f": {detail}"
+        raise RemoteCameraImageError(502, message)
+    if not result.stdout.startswith(b"\xff\xd8\xff"):
+        raise RemoteCameraImageError(502, "Remote file is not a JPEG image")
+    return result.stdout
 
 
 def iso_timestamp(epoch: float) -> str:
@@ -415,6 +474,8 @@ def make_handler(
     foxdb_dir: Path = DEFAULT_FOXDB_DIR,
     log_dir: Path = DEFAULT_LOG_DIR,
     foxdb_profiles: Optional[list[dict[str, Any]]] = None,
+    camera_image_path: str = DEFAULT_CAMERA_IMAGE_PATH,
+    camera_test_image_path: str = DEFAULT_CAMERA_TEST_IMAGE_PATH,
 ):
     root = dashboard_dir.resolve()
     session_logger = CSVSessionLogger(log_dir)
@@ -563,6 +624,26 @@ def make_handler(
 
         def _serve_request(self) -> None:
             path = urlsplit(self.path).path
+            camera_paths = {
+                "/api/hil/v1/camera/image": camera_image_path,
+                "/api/hil/v1/camera/image/transmitting": camera_image_path,
+                "/api/hil/v1/camera/image/test": camera_test_image_path,
+            }
+            if path in camera_paths:
+                try:
+                    image = fetch_remote_camera_image(
+                        ssh_host, ssh_user, ssh_timeout, camera_paths[path]
+                    )
+                except RemoteCameraImageError as error:
+                    self._send_json(
+                        error.status_code,
+                        {"error": str(error)},
+                    )
+                except ValueError as error:
+                    self._send_json(500, {"error": str(error)})
+                else:
+                    self._send_bytes(200, "image/jpeg", image, "no-store")
+                return
             if path == "/api/hil/v1/ssh/snapshot":
                 report = build_ssh_report(
                     ssh_host,
@@ -750,6 +831,16 @@ def main() -> int:
     parser.add_argument("--pi-user", default="pi")
     parser.add_argument("--ssh-timeout", type=float, default=12.0)
     parser.add_argument(
+        "--camera-image-path",
+        default=DEFAULT_CAMERA_IMAGE_PATH,
+        help="JPEG encoded for CubeSatSim SSDV transmission (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--camera-test-image-path",
+        default=DEFAULT_CAMERA_TEST_IMAGE_PATH,
+        help="test JPEG path on the Pi (default: %(default)s)",
+    )
+    parser.add_argument(
         "--telemetry-log",
         default=DEFAULT_TELEMETRY_LOG,
         help="runtime telemetry log path on the Pi",
@@ -789,6 +880,10 @@ def main() -> int:
 
     if not args.dashboard_dir.is_dir():
         parser.error(f"dashboard directory does not exist: {args.dashboard_dir}")
+    if not PurePosixPath(args.camera_image_path).is_absolute():
+        parser.error("--camera-image-path must be an absolute Pi path")
+    if not PurePosixPath(args.camera_test_image_path).is_absolute():
+        parser.error("--camera-test-image-path must be an absolute Pi path")
     if args.rf_source == "foxdb" and not args.foxdb_dir.is_dir():
         parser.error(f"FoxTelem FOXDB directory does not exist: {args.foxdb_dir}")
     foxdb_profiles = None
@@ -809,6 +904,8 @@ def main() -> int:
         args.foxdb_dir,
         args.log_dir,
         foxdb_profiles,
+        args.camera_image_path,
+        args.camera_test_image_path,
     )
     server = ThreadingHTTPServer((args.bind, args.port), handler)
     print(
